@@ -3,7 +3,7 @@
 OpenCode-native authorized hunting setup: a custom `artex-oc` agent + skill,
 the 14 original ARTEX scenario skills extracted and adapted, and the full
 MCP/tooling stack they rely on (ARTEX-CC, HuntProxy, real-browser auth via
-the browse MCP, rea, a local Ghidra MCP, GSC, ScopeSentry). No external
+the browse MCP, rea, GSC, ScopeSentry). No external
 client CLIs are involved — the OpenCode `artex-oc` agent drives engagements
 through MCP, authenticates in the operator's real browser, transplants
 tokens/cookies into HuntProxy sessions, hunts (replay/fuzz) as those
@@ -36,11 +36,9 @@ into your OpenCode config.
   `bbot-recon`, `codeaudit`, `edr-bypass-re`, `finding-evidence`, `ghidra`,
   `gsc-sast`, `nuclei-scan`, `patch-diff`, `playwright-cli`, `rea`,
   `scopesentry`, `third-party-code-review`
-- `mcp/ghidra-server/` — local Ghidra MCP server (wraps `/opt/ghidra`
-  headless; tools: status/analyze/job/functions/decompile/strings/
-  attack_surface) + rea/ghidra launcher wrappers
+- `mcp/rea-mcp.sh` — rea MCP launcher wrapper
 - `mcp/opencode.servers.example.json` — OpenCode MCP server definitions
-  (browse, artex, huntproxy, rea, ghidra, gsc, scopesentry) with secrets as
+  (browse, artex, huntproxy, rea, gsc, scopesentry) with secrets as
   `{env:...}` placeholders
 - `setup/` — `install-tools.sh` (bbot, Playwright, nuclei templates, rea,
   GSC image, ScopeSentry deploy) and `create-api-key.py` (ScopeSentry MCP
@@ -68,7 +66,6 @@ python3 ./setup/create-api-key.py
 | `artex` | remote HTTP | ARTEX-CC engagement graph/findings/traffic (71 tools + plugins) |
 | `huntproxy` | local | Captured exchanges, cookie/session transplant, replay/fuzz |
 | `rea` | local | Binary/package reverse engineering (229 tools) |
-| `ghidra` | local | Ghidra headless decompile/strings/attack-surface (7 tools) |
 | `gsc` | local (Docker) | SAST/SCA/secrets scanner MCP (10 tools) |
 | `scopesentry` | remote HTTP | Asset/scan platform MCP (17 tools) |
 

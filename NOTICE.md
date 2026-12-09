@@ -8,8 +8,6 @@
   notes mapping upstream-platform tools/paths onto the OpenCode stack);
   wording otherwise upstream.
 - `skills/artex-oc/` and `agents/artex-oc.md` are original to this repo.
-- Ghidra MCP wrapper (`mcp/ghidra-server/`) is original code written for this
-  repo, wrapping the host Ghidra headless analyzer.
 - External services referenced (not vendored): ARTEX-CC, rea-agents (npm),
   GSC scanner image `ghcr.io/poliakarmai/gsc-scanner:v1`, ScopeSentry
   (`Autumn-27/ScopeSentry`), Playwright, bbot. Their licenses apply to

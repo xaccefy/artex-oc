@@ -5,11 +5,11 @@ description: "Static reverse engineering of native binaries through a self-hoste
 
 # ghidra: static binary analysis through the sidecar
 
-> OpenCode stack: a local `ghidra` MCP server is configured (`tools.ghidra.*`: status/analyze/job/functions/decompile/strings/attack_surface), backed by the host Ghidra headless analyzer at /opt/ghidra. Check `ghidra_status` first.
+> OpenCode stack: the `ghidra` MCP server was REMOVED from this stack — rea covers reverse engineering. Use the `rea` skill/tools (`tools.rea.*`): open the binary (rea's native provider is still named `"ghidra"`), then decompile/strings/xrefs/attack-surface via rea. The workflow below (status→analyze→poll→query) maps onto rea's open/analyze job model; where it says `ghidra_*`, call the rea equivalent.
 
 The sidecar (`ghidra-headless-rest`, an optional service enabled with `ARTEX_GHIDRA_URL`) runs Ghidra's `analyzeHeadless` and answers over a local HTTP API. The agent talks to it through the built-in `ghidra_*` tools; nothing here executes the uploaded file.
 
-If `ghidra_status` reports that the service is not configured, do not retry and do not look for another way in: say so in your result and continue with the other tools available (for example `rea` when that skill is present). Never invent decompiled output.
+If a rea equivalent fails, say so in your result and continue with the other tools available. Never invent decompiled output.
 
 ## 1. When it is the right tool
 

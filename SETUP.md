@@ -2,7 +2,7 @@
 
 Everything needed to reproduce the full hunting stack on a fresh Linux host:
 OpenCode agent + skills, ARTEX-CC (Docker, web UI + recording proxy), browser
-and HuntProxy MCPs, rea, a local Ghidra MCP, GSC scanner MCP, and a local
+and HuntProxy MCPs, rea, GSC scanner MCP, and a local
 ScopeSentry instance with its MCP.
 
 ## 1. Agent + skills
@@ -56,15 +56,12 @@ python3 ./setup/create-api-key.py   # writes ~/.local/share/scopesentry/api-key.
 
 This installs: bbot (`uv tool`, Python 3.12), `@playwright/cli` + Chromium,
 nuclei template symlink (`~/nuclei-templates` → `~/tools/nuclei-templates`),
-rea-agents MCP server + verified jadx jar, the local Ghidra MCP server
-(wrapping `/opt/ghidra` headless — adjust path in `server.py` if your Ghidra
-lives elsewhere; jobs go to `~/tools/ghidra-mcp-jobs` because Ghidra rejects
-dot-leading path elements like `.local`), pulls the GSC scanner image, and
+rea-agents MCP server + verified jadx jar, pulls the GSC scanner image, and
 deploys ScopeSentry (4 containers, ports bound to 127.0.0.1, generated
 Mongo/Redis passwords in the deploy `.env`, 0600).
 
 Prereqs the script assumes: docker (+compose), node/npm, uv, Java ≥ 21
-(for rea/Ghidra), and a Ghidra install at `/opt/ghidra` for the ghidra MCP.
+(for rea).
 
 ## 4. MCP servers in OpenCode
 
@@ -81,7 +78,8 @@ export SCOPESENTRY_API_KEY=$(sed -n 's/^SCOPESENTRY_API_KEY=//p' ~/.local/share/
 ```
 
 Servers: `browse` (real operator browser), `artex` (ARTEX-CC HTTP MCP),
-`huntproxy` (replay/fuzz), `rea` (229 RE tools), `ghidra` (7 local tools),
+`huntproxy` (replay/fuzz), `rea` (229 RE tools — the reverse-engineering
+server; native binaries use its `"ghidra"` provider),
 `gsc` (SAST Docker MCP; scans paths under `/repo` = your home, read-only),
 `scopesentry` (asset/scan platform MCP).
 
@@ -92,7 +90,7 @@ opencode mcp list                 # every server: connected
 bbot --version                    # 3.x banner
 playwright-cli open https://example.com && playwright-cli snapshot && playwright-cli close
 nuclei -validate -duc             # templates OK at default path
-# In OpenCode (Code Mode): search "ghidra_status" and call it;
+# In OpenCode (Code Mode): search "rea open_binary";
 # search "scopesentry list_projects"; search "gsc doctor".
 ```
 
@@ -141,7 +139,6 @@ change it in the web UI at http://127.0.0.1:8082.
 | ARTEX-CC checkout + override | `~/artex-cc/` |
 | ARTEX credential key | `~/artex-cc/.env` (0600) — back it up! |
 | rea MCP | `~/.local/share/rea-mcp/`, wrapper `~/.local/bin/rea-mcp` |
-| Ghidra MCP | `~/.local/share/ghidra-mcp/`, wrapper `~/.local/bin/ghidra-mcp`, jobs `~/tools/ghidra-mcp-jobs/` |
 | ScopeSentry deploy | `~/.local/share/scopesentry/` (`.env` + `api-key.env`, both 0600) |
 
 Never commit real tokens, API keys, or `.env` files — this repo's

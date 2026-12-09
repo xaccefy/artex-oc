@@ -26,13 +26,8 @@ if [ ! -f jadx-headless-mcp.jar ]; then
   curl -fsSL --retry 3 -o jadx-headless-mcp.jar https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar
   echo '6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75  jadx-headless-mcp.jar' | sha256sum -c -
 fi
-install -m 0755 "$ROOT/mcp/ghidra-server/rea-mcp.sh" "$HOME/.local/bin/rea-mcp"
+install -m 0755 "$ROOT/mcp/rea-mcp.sh" "$HOME/.local/bin/rea-mcp"
 cd "$ROOT"
-echo "== ghidra MCP (local server wrapping /opt/ghidra headless) =="
-mkdir -p "$HOME/.local/share/ghidra-mcp/ghidra-scripts" "$HOME/tools/ghidra-mcp-jobs"
-cp mcp/ghidra-server/server.py "$HOME/.local/share/ghidra-mcp/server.py"
-cp mcp/ghidra-server/ghidra-scripts/DecompileExport.java "$HOME/.local/share/ghidra-mcp/ghidra-scripts/"
-install -m 0755 mcp/ghidra-server/ghidra-mcp.sh "$HOME/.local/bin/ghidra-mcp"
 echo "== GSC scanner image =="
 docker pull ghcr.io/poliakarmai/gsc-scanner:v1
 echo "== ScopeSentry deploy (loopback-bound, generated passwords) =="
