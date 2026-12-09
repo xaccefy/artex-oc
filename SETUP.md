@@ -89,20 +89,22 @@ tools with a `detail` selector return a 32 KiB summary unless you pass
 
 ## 4b. Blackbox web playbook library (optional, local-only)
 
-80 English scenario skills (`hack-sqli-sql-injection`, `hack-xss-cross-site-scripting`,
-`hack-ssrf-server-side-request-forgery`, routers like `hack-injection-checking`, and the
-`hunt-*` methodology/report skills) come from **Kur1sulab/blackbox**. Upstream carries
-no root license, so this library is **not vendored in this repo** — install it locally:
+81 English scenario skills (SQLi, XSS, SSRF, SSTI, CMDI, XXE, traversal/LFI,
+IDOR/BOLA, JWT/OAuth/SAML, business logic, race, smuggling, cache deception,
+WAF bypass, ghost-bits, recon + `hunt-*` methodology/reporting, plus Java and
+Django framework manuals) come from **Kur1sulab/blackbox**. Upstream carries
+**no root license**, so this repo does not vendor the content:
 
 ```sh
-git clone --depth 1 https://github.com/Kur1sulab/blackbox.git ~/tools/blackbox-upstream
-# then copy the web-lane skill dirs into ~/.config/opencode/skills/
+./setup/install-blackbox.sh        # clones upstream @ 2b5cb9c, copies the list
 ```
 
-This machine's copy is translated to English (Chinese prose only; payload bytes kept
-verbatim) and archived at `~/.local/share/blackbox-oc/`. If you re-clone upstream, the
-descriptions/prose of ~13 skills will be Chinese again; the translated archive is the
-canonical copy.
+The curated selection is `setup/blackbox-web-skills.txt` (web lane only; two
+deprecated upstream dirs and the AD/cloud/mobile/EDR/binary lanes are omitted).
+Upstream prose is Chinese; this machine's copy is translated to English
+(quoted target data and ghost-bits/fullwidth payload bytes preserved verbatim)
+and archived at `~/.local/share/blackbox-oc/`. If you re-clone upstream, expect
+Chinese prose again; claim the archive from that host if you need it.
 
 ## 5. Verify
 
