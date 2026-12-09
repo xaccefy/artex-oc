@@ -56,7 +56,9 @@ python3 ./setup/create-api-key.py   # writes ~/.local/share/scopesentry/api-key.
 
 This installs: bbot (`uv tool`, Python 3.12), `@playwright/cli` + Chromium,
 nuclei template symlink (`~/nuclei-templates` → `~/tools/nuclei-templates`),
-rea-agents MCP server + verified jadx jar, pulls the GSC scanner image, and
+rea-agents 7.0.0 MCP server + checksum-verified jadx-headless-mcp 0.8.0 jar
+(`rea mcp doctor` should report healthy with 274/274 tools), pulls the GSC
+scanner image, and
 deploys ScopeSentry (4 containers, ports bound to 127.0.0.1, generated
 Mongo/Redis passwords in the deploy `.env`, 0600).
 
@@ -78,8 +80,10 @@ export SCOPESENTRY_API_KEY=$(sed -n 's/^SCOPESENTRY_API_KEY=//p' ~/.local/share/
 ```
 
 Servers: `browse` (real operator browser), `artex` (ARTEX-CC HTTP MCP),
-`huntproxy` (replay/fuzz), `rea` (229 RE tools — the reverse-engineering
-server; native binaries use its `"ghidra"` provider),
+`huntproxy` (replay/fuzz), `rea` (274 RE tools, rea-agents 7.0.0 — the
+reverse-engineering server; native binaries use its `"ghidra"` provider;
+tools with a `detail` selector return a 32 KiB summary unless you pass
+`detail: "complete"`),
 `gsc` (SAST Docker MCP; scans paths under `/repo` = your home, read-only),
 `scopesentry` (asset/scan platform MCP).
 

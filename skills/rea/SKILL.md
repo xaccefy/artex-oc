@@ -6,7 +6,9 @@ mcps: rea
 
 # rea: binary and application reverse engineering
 
-In OpenCode, rea tools are exposed as `tools.rea.*` via Code Mode configured in OpenCode as server `rea` (local rea-agents 6.8.0 MCP server, host paths) — confirm it is connected with `opencode mcp list`. Discover signatures with `search()` (e.g. `rea open_binary`, `rea strings`) and use the tool that directly answers the question; do not enumerate the whole catalog.
+In OpenCode, rea tools are exposed as `tools.rea.*` via Code Mode configured in OpenCode as server `rea` (local rea-agents 7.0.0 MCP server, 274 tools, host paths) — confirm it is connected with `opencode mcp list`. Discover signatures with `search()` (e.g. `rea open_binary`, `rea strings`) and use the tool that directly answers the question; do not enumerate the whole catalog.
+
+> **7.0 delivery budget:** tools with a `detail` selector return a compact summary (32 KiB default) and keep the complete result as retained Evidence. When you need the full inline result, pass `detail: "complete"`; otherwise follow the returned `delivery.next` pointer to page it. Don't treat a truncated summary as the whole finding.
 
 ## 1. File paths
 

@@ -20,12 +20,14 @@ fi
 echo "== rea MCP (npm rea-agents + jadx jar) =="
 mkdir -p "$HOME/.local/share/rea-mcp" "$HOME/.cache/rea-tmp" "$HOME/.cache/rea-cache"
 cd "$HOME/.local/share/rea-mcp"
-printf '{"name":"rea-mcp-host","private":true,"dependencies":{"rea-agents":"6.8.0"}}' > package.json
+printf '{"name":"rea-mcp-host","private":true,"dependencies":{"rea-agents":"7.0.0"}}' > package.json
 npm install --ignore-scripts --no-audit --no-fund
 if [ ! -f jadx-headless-mcp.jar ]; then
-  curl -fsSL --retry 3 -o jadx-headless-mcp.jar https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar
-  echo '6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75  jadx-headless-mcp.jar' | sha256sum -c -
+  curl -fsSL --retry 3 -o jadx-headless-mcp.jar https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.8.0/jadx-headless-mcp-0.8.0-all.jar
+  echo '4b9a01c23845c123c217840182d2b5f2c26a7ca20dec3d08810b310fc80a2372  jadx-headless-mcp.jar' | sha256sum -c -
 fi
+# rea 7.0 needs Node ^22.23.4 || ^24.22.1 || >=26.12.1; verify after install:
+#   REA_JADX_MCP_JAR="$HOME/.local/share/rea-mcp/jadx-headless-mcp.jar" rea mcp doctor
 install -m 0755 "$ROOT/mcp/rea-mcp.sh" "$HOME/.local/bin/rea-mcp"
 cd "$ROOT"
 echo "== GSC scanner image =="

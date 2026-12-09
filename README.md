@@ -65,7 +65,7 @@ python3 ./setup/create-api-key.py
 | `browse` | local | Operator's real browser: login handoff, eval, network capture |
 | `artex` | remote HTTP | ARTEX-CC engagement graph/findings/traffic (71 tools + plugins) |
 | `huntproxy` | local | Captured exchanges, cookie/session transplant, replay/fuzz |
-| `rea` | local | Binary/package reverse engineering (229 tools) |
+| `rea` | local | Binary/package reverse engineering (rea-agents 7.0.0, 274 tools) |
 | `gsc` | local (Docker) | SAST/SCA/secrets scanner MCP (10 tools) |
 | `scopesentry` | remote HTTP | Asset/scan platform MCP (17 tools) |
 
