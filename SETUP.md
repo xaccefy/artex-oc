@@ -87,6 +87,23 @@ tools with a `detail` selector return a 32 KiB summary unless you pass
 `gsc` (SAST Docker MCP; scans paths under `/repo` = your home, read-only),
 `scopesentry` (asset/scan platform MCP).
 
+## 4b. Blackbox web playbook library (optional, local-only)
+
+80 English scenario skills (`hack-sqli-sql-injection`, `hack-xss-cross-site-scripting`,
+`hack-ssrf-server-side-request-forgery`, routers like `hack-injection-checking`, and the
+`hunt-*` methodology/report skills) come from **Kur1sulab/blackbox**. Upstream carries
+no root license, so this library is **not vendored in this repo** — install it locally:
+
+```sh
+git clone --depth 1 https://github.com/Kur1sulab/blackbox.git ~/tools/blackbox-upstream
+# then copy the web-lane skill dirs into ~/.config/opencode/skills/
+```
+
+This machine's copy is translated to English (Chinese prose only; payload bytes kept
+verbatim) and archived at `~/.local/share/blackbox-oc/`. If you re-clone upstream, the
+descriptions/prose of ~13 skills will be Chinese again; the translated archive is the
+canonical copy.
+
 ## 5. Verify
 
 ```sh
