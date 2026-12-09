@@ -1,0 +1,8 @@
+[Unit]
+Description=artex-oc: reconnect latched-failed ScopeSentry MCP after boot race
+After=default.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/artex-mcp-boot-fix.sh
+TimeoutStartSec=240

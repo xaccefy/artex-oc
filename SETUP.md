@@ -112,6 +112,22 @@ container — never starting until someone runs a docker command. The unit runs
 `docker compose up -d` for ARTEX-CC and ScopeSentry at every boot; idempotent
 and safe to `systemctl --user restart artex-oc-stack.service` by hand.
 
+Boot MCP race fix (ScopeSentry `ECONNRESET` latched-failed): OpenCode retries
+a failed remote MCP connect only briefly, but ScopeSentry needs ~30s to be
+ready after boot, so at boot the client can latch `scopesentry failed` even
+with the server healthy seconds later. Install the delayed healer:
+
+```sh
+install -m 0755 setup/artex-mcp-boot-fix.sh ~/.local/bin/artex-mcp-boot-fix.sh
+cp setup/systemd/artex-oc-mcpfix.service setup/systemd/artex-oc-mcpfix.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now artex-oc-mcpfix.timer
+```
+
+90s after boot it waits for `http://127.0.0.1:8082/`, and restarts the
+OpenCode background service **only if** `opencode mcp list` shows scopesentry
+failed (no-op on clean boots). Manual equivalent now: `opencode service restart`.
+
 First ScopeSentry login: user `ScopeSentry`, initial password printed by
 `docker logs scope-sentry` (also in the container's `PASSWORD` file) —
 change it in the web UI at http://127.0.0.1:8082.

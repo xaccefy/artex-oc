@@ -1,0 +1,9 @@
+[Unit]
+Description=Run artex-oc MCP boot fix ~90s after boot (past ScopeSentry startup)
+
+[Timer]
+OnBootSec=90s
+Unit=artex-oc-mcpfix.service
+
+[Install]
+WantedBy=timers.target
