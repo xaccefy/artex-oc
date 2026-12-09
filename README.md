@@ -16,7 +16,19 @@ into your OpenCode config.
 
 ## Contents
 
-- `agents/artex-oc.md` — the `artex-oc` custom agent (`mode: all`)
+- `agents/` — the custom agents extracted from upstream ARTEX's default roles
+  (`agent/mainagent.go`, `planner.go`, `worker.go`, `retester.go`), adapted to
+  OpenCode + ARTEX-CC tool names: `artex-oc` (main+planner orchestrator,
+  `mode: all` — human interface, steering via hints/goals/constraints, sole
+  intent generator, dispatches workers), `artex-planner` (event-driven
+  planning pass), `artex-worker` (executes exactly one intent, writes back
+  assets/facts/findings), `artex-retester` (one-finding fix verification:
+  reproduced/fixed/inconclusive)
+- `setup/systemd/artex-oc-stack.service` — user systemd unit (linger-enabled)
+  that starts the ARTEX-CC + ScopeSentry Docker stacks on every boot: copy to
+  `~/.config/systemd/user/`, `systemctl --user daemon-reload && systemctl --user enable --now artex-oc-stack.service`
+  (needed when `docker.service` is disabled/socket-activated — containers'
+  own restart policies only take effect once dockerd starts)
 - `skills/artex-oc/` — core workflow skill: browser auth → HuntProxy
   transplant → ARTEX graph/findings (load with `@artex-oc`)
 - `skills/` — 14 scenario skills extracted from BaaRai/ARTEX (AGPL-3.0, see
@@ -40,7 +52,7 @@ into your OpenCode config.
 
 ```sh
 mkdir -p ~/.config/opencode/agents ~/.config/opencode/skills
-cp agents/artex-oc.md ~/.config/opencode/agents/artex-oc.md
+cp agents/*.md ~/.config/opencode/agents/
 cp -r skills/* ~/.config/opencode/skills/
 ./setup/install-tools.sh
 python3 ./setup/create-api-key.py

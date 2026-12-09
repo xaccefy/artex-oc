@@ -9,9 +9,15 @@ ScopeSentry instance with its MCP.
 
 ```sh
 mkdir -p ~/.config/opencode/agents ~/.config/opencode/skills
-cp agents/artex-oc.md ~/.config/opencode/agents/artex-oc.md
+cp agents/*.md ~/.config/opencode/agents/   # artex-oc (main+planner) + artex-planner/worker/retester
 cp -r skills/* ~/.config/opencode/skills/   # artex-oc + 14 extracted ARTEX skills
 ```
+
+`artex-oc` is the orchestrator (upstream main+planner merged): it steers via
+hints/goals/constraints, generates intents, and dispatches one intent per
+`artex-worker` subagent run and one finding per `artex-retester` run. Pick it
+with `@artex-oc`, or spawn `@artex-worker` / `@artex-retester` directly for a
+single-intent execution or a fix re-verification.
 
 OpenCode discovers both live. Pick the `artex-oc` agent for a dedicated
 hunting session, launch it as a subagent, or load skills with `@artex-oc`,
@@ -89,6 +95,22 @@ nuclei -validate -duc             # templates OK at default path
 # In OpenCode (Code Mode): search "ghidra_status" and call it;
 # search "scopesentry list_projects"; search "gsc doctor".
 ```
+
+**Auto-start on every boot (both stacks):**
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp setup/systemd/artex-oc-stack.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now artex-oc-stack.service
+loginctl show-user "$USER" -p Linger   # must say Linger=yes (user manager at boot, pre-login)
+```
+
+Without this, a host with `docker.service` disabled (socket-activated only)
+boots with dockerd — and therefore every `restart: always/unless-stopped`
+container — never starting until someone runs a docker command. The unit runs
+`docker compose up -d` for ARTEX-CC and ScopeSentry at every boot; idempotent
+and safe to `systemctl --user restart artex-oc-stack.service` by hand.
 
 First ScopeSentry login: user `ScopeSentry`, initial password printed by
 `docker logs scope-sentry` (also in the container's `PASSWORD` file) —

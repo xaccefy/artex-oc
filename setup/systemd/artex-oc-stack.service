@@ -1,0 +1,17 @@
+[Unit]
+Description=artex-oc stack: ARTEX-CC + ScopeSentry (starts on every boot via user manager linger)
+After=default.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# First docker call socket-activates dockerd (docker.service is disabled on
+# this host); containers then also auto-restart via their compose policies
+# (ScopeSentry: restart=always, ARTEX-CC: restart=unless-stopped). The
+# explicit compose up makes startup idempotent even for exited stacks.
+ExecStart=/usr/sbin/docker compose -f %h/artex-cc/docker-compose.yml -f %h/artex-cc/docker-compose.override.yml up -d
+ExecStart=/usr/sbin/docker compose -f %h/.local/share/scopesentry/single-host-deployment.yml up -d
+TimeoutStartSec=180
+
+[Install]
+WantedBy=default.target
