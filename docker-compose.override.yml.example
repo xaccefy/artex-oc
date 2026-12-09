@@ -7,5 +7,9 @@ services:
     environment:
       ARTEX_PLUGIN_DIR: /opt/artex-plugins
       ARTEX_MCP_MASK_CREDENTIALS: "1"
+      # Host nuclei templates (clone projectdiscovery/nuclei-templates to
+      # ~/tools/nuclei-templates); the ARTEX-CC image ships none.
+      NUCLEI_TEMPLATES_DIR: /opt/nuclei-templates
     volumes:
       - ${HOME}/.local/share/artex-cc/plugins:/opt/artex-plugins:ro
+      - ${HOME}/tools/nuclei-templates:/opt/nuclei-templates:ro
