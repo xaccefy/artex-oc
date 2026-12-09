@@ -1,0 +1,11 @@
+# Copy next to the ARTEX docker-compose.yml as docker-compose.override.yml,
+# then `docker compose up -d`. Plugins live in
+# ~/.local/share/artex-cc/plugins on the host (executables answering
+# --manifest; see upstream examples/plugins/httpprobe.py).
+services:
+  artex:
+    environment:
+      ARTEX_PLUGIN_DIR: /opt/artex-plugins
+      ARTEX_MCP_MASK_CREDENTIALS: "1"
+    volumes:
+      - ${HOME}/.local/share/artex-cc/plugins:/opt/artex-plugins:ro

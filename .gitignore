@@ -1,0 +1,4 @@
+.env
+*.env
+*credential-key*
+__pycache__/
