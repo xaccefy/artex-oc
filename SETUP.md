@@ -94,12 +94,22 @@ The local `~/artex-cc` checkout carries commit `7a72fca`: every
 intent/fact/finding/goal/hint gets a per-task `seq` (1..N, allocated under a
 per-task advisory lock, migration `0015_per_task_seq.sql` backfills existing
 rows). The web UI badges and `graph_overview`/MCP payloads show `#seq`; the
-global `id` remains the PK/FK for all tool calls. The local `~/artex-cc` checkout has two commits ahead of upstream
-(`7a72fca` seq, `886e4cf` artex-oc visual rebrand). Reproducible patch
+global `id` remains the PK/FK for all tool calls. The local `~/artex-cc` checkout has three commits ahead of upstream
+(`7a72fca` seq, `886e4cf` artex-oc visual rebrand, `cd8b47e` wrap-up
+archive + engagement-switch persistence). Reproducible patch
 series: `setup/0001-Per-task-node-seq-*.patch` +
-`setup/0002-Rebrand-dashboard-to-artex-oc-*.patch` — apply with
+`setup/0002-Rebrand-dashboard-to-artex-oc-*.patch` +
+`setup/0003-Wrap-up-archives-the-engagement-*.patch` — apply with
 `git -C ~/artex-cc am setup/000*.patch` on a fresh clone, rebuild,
 restart. Full test suite passes against Postgres.
+
+The 0003 patch makes a manual wrap-up (`request_wrapup` or the web UI)
+archive the engagement (`explorations.status = archived`, activity entry,
+"Archived" pill; clearing the wrap-up reopens it), and makes
+`create_engagement`/`switch_engagement` switch the server, persist the
+current-engagement pointer (`.artex.json`) and re-point the web UI live,
+so the dashboard always shows the engagement the tools operate on — no
+manual pointer edit or restart after switching.
 
 ## 4b. Blackbox web playbook library (vendored)
 

@@ -1,0 +1,1535 @@
+From 42ef681c0a8a9dde1f25a7ce8315f73a2ddf48ed Mon Sep 17 00:00:00 2001
+From: xaccefy <197862569+xaccefy@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 01:15:45 +0800
+Subject: [PATCH] Wrap up archives the engagement; engagement switches persist
+
+Manual wrap-up (request_wrapup / web UI) now archives the engagement:
+explorations.status moves open -> archived, with an activity entry, and
+clear_wrapup / a cleared wrap-up reopens it. The web UI shows an
+"Archived" pill. Automatic limit windows never archive.
+
+create_engagement now switches the server to the engagement it creates,
+and switch_engagement persists the current-engagement pointer
+(.artex.json), so the web UI follows a switch without a restart and a
+restart keeps it. The web API's active engagement became runtime-mutable
+(SetActiveEngagement, RWMutex-guarded); the serve process re-points it
+from the WithEngagementChanged hook, and other processes' switches reach
+it through the change stream (Change.EngagementSwitch is relevant on
+every exploration). The web UI's change listener follows the current
+engagement, and executor egress scope resolves the current task at
+runtime instead of the startup one.
+
+Verified: full go test ./... green; new tests for the archive round
+trip (sqlmock), wrap-up archive hooks (tools + api), create/switch
+auto-follow (mcpserver), and Change relevance.
+---
+ .gitignore                                    |   2 +
+ api/activity.go                               |   2 +-
+ api/alerts.go                                 |   2 +-
+ api/api.go                                    |  47 +++++-
+ api/assets.go                                 |   6 +-
+ api/constraints.go                            |   4 +-
+ api/coverage.go                               |   4 +-
+ api/credentials.go                            |   2 +-
+ api/engagement.go                             |  20 +--
+ api/findings.go                               |   6 +-
+ api/hints.go                                  |   6 +-
+ api/intercept_enforce.go                      |   2 +-
+ api/scope.go                                  |   6 +-
+ api/tasks.go                                  |  18 +--
+ api/wrapup.go                                 |  29 +++-
+ api/wrapup_test.go                            |  40 +++++
+ cmd/artex-cc/alerts.go                        |   6 +
+ cmd/artex-cc/main.go                          |  58 ++++++-
+ mcpserver/server.go                           |  52 +++---
+ mcpserver/switch.go                           | 111 ++++++++++---
+ mcpserver/switch_wrap_test.go                 | 153 ++++++++++++++++++
+ .../migrations/0016_exploration_archived.sql  |   6 +
+ store/notify.go                               |  10 +-
+ store/notify_test.go                          |  13 ++
+ store/schema.sql                              |   2 +-
+ store/tasks.go                                |  38 +++++
+ store/tasks_db_test.go                        |  68 ++++++++
+ tools/tool.go                                 |  12 ++
+ tools/wrapup_test.go                          |  51 ++++++
+ tools/wrapup_tools.go                         |  55 ++++++-
+ web/src/demo/fixtures/routes.json             |   4 +-
+ web/src/lib/status.ts                         |   1 +
+ 32 files changed, 736 insertions(+), 100 deletions(-)
+ create mode 100644 mcpserver/switch_wrap_test.go
+ create mode 100644 store/migrations/0016_exploration_archived.sql
+
+diff --git a/.gitignore b/.gitignore
+index 0152dca..c0e9d40 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -54,3 +54,5 @@ Thumbs.db
+ docs/internal/
+ 
+ /eval/cmd/eval-runner/eval-runner
++
++docker-compose.override.yml
+diff --git a/api/activity.go b/api/activity.go
+index 46c0d4c..40702cd 100644
+--- a/api/activity.go
++++ b/api/activity.go
+@@ -21,7 +21,7 @@ func (a *API) handleActivity(w http.ResponseWriter, r *http.Request) {
+ 			filter.NodeID = n
+ 		}
+ 	}
+-	activity, err := a.store.ListActivity(r.Context(), a.explorationID, filter)
++	activity, err := a.store.ListActivity(r.Context(), a.currentExploration(), filter)
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+diff --git a/api/alerts.go b/api/alerts.go
+index 43c4edf..3c15a48 100644
+--- a/api/alerts.go
++++ b/api/alerts.go
+@@ -114,7 +114,7 @@ func (a *API) WatchUnownedChanges(ctx context.Context) {
+ }
+ 
+ func (a *API) checkUnownedChanges(ctx context.Context, announce bool) {
+-	changes, err := a.store.ListTargetChanges(ctx, a.explorationID, true)
++	changes, err := a.store.ListTargetChanges(ctx, a.currentExploration(), true)
+ 	u := &a.unowned
+ 	u.mu.Lock()
+ 	defer u.mu.Unlock()
+diff --git a/api/api.go b/api/api.go
+index 02cebeb..057981e 100644
+--- a/api/api.go
++++ b/api/api.go
+@@ -11,10 +11,15 @@ import (
+ )
+ 
+ type API struct {
+-	seedReadLog   seedLog
+-	seedWriteLog  seedLog
+-	store         tools.Store
+-	traffic       *traffic.Traffic
++	seedReadLog  seedLog
++	seedWriteLog seedLog
++	store        tools.Store
++	traffic      *traffic.Traffic
++
++	// activeMu guards taskID and explorationID, the engagement the web UI
++	// serves; SetActiveEngagement changes them at runtime so the dashboard
++	// follows switch_engagement and create_engagement without a restart.
++	activeMu      sync.RWMutex
+ 	taskID        int64
+ 	explorationID int64
+ 
+@@ -153,7 +158,7 @@ func New(store tools.Store, t *traffic.Traffic, taskID, explorationID int64, opt
+ 			if r, ok := a.runner.(*Runner); ok {
+ 				r.SetClaudeAccounts(a.accounts)
+ 				r.SetSettings(a.llmSettings)
+-				r.SetWrapup(a.store, a.explorationID, func(level string) {
++				r.SetWrapup(a.store, a.currentExploration(), func(level string) {
+ 					if a.wrapupChanged != nil {
+ 						a.wrapupChanged()
+ 					}
+@@ -165,6 +170,38 @@ func New(store tools.Store, t *traffic.Traffic, taskID, explorationID int64, opt
+ 	return a
+ }
+ 
++// currentTask returns the task the web UI serves right now.
++func (a *API) currentTask() int64 {
++	a.activeMu.RLock()
++	defer a.activeMu.RUnlock()
++	return a.taskID
++}
++
++// currentExploration returns the exploration the web UI serves right now.
++func (a *API) currentExploration() int64 {
++	a.activeMu.RLock()
++	defer a.activeMu.RUnlock()
++	return a.explorationID
++}
++
++// ActiveEngagement returns the engagement the web API is bound to now.
++func (a *API) ActiveEngagement() (taskID, explorationID int64) {
++	a.activeMu.RLock()
++	defer a.activeMu.RUnlock()
++	return a.taskID, a.explorationID
++}
++
++// SetActiveEngagement re-points the web UI at another engagement, so it
++// follows switch_engagement and create_engagement without a restart.
++func (a *API) SetActiveEngagement(taskID, explorationID int64) {
++	if taskID <= 0 || explorationID <= 0 {
++		return
++	}
++	a.activeMu.Lock()
++	a.taskID, a.explorationID = taskID, explorationID
++	a.activeMu.Unlock()
++}
++
+ func (a *API) Handler() http.Handler {
+ 	mux := http.NewServeMux()
+ 	a.registerEngagementRoutes(mux)
+diff --git a/api/assets.go b/api/assets.go
+index 23258e0..707ea34 100644
+--- a/api/assets.go
++++ b/api/assets.go
+@@ -17,7 +17,7 @@ func (a *API) registerAssetsRoutes(mux *http.ServeMux) {
+ 
+ func (a *API) handleAssets(w http.ResponseWriter, r *http.Request) {
+ 	filter := tools.AssetFilter{
+-		TaskID: a.taskID,
++		TaskID: a.currentTask(),
+ 		DSL:    r.URL.Query().Get("dsl"),
+ 		Type:   r.URL.Query().Get("type"),
+ 		Limit:  parseIntParam(r, "limit", 50),
+@@ -40,7 +40,7 @@ func (a *API) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "invalid asset id")
+ 		return
+ 	}
+-	filter := tools.AssetFilter{TaskID: a.taskID, ID: id, Limit: 1}
++	filter := tools.AssetFilter{TaskID: a.currentTask(), ID: id, Limit: 1}
+ 	assets, _, err := a.store.ListAssets(r.Context(), filter)
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+@@ -73,7 +73,7 @@ func (a *API) handleAssetFindings(w http.ResponseWriter, r *http.Request) {
+ 		JOIN tasks t ON t.id = f.task_id
+ 		WHERE t.exploration_id = $1
+ 		  AND f.asset_ids @> $2::jsonb
+-		ORDER BY f.created_at DESC`, a.explorationID, assetIDJSON)
++		ORDER BY f.created_at DESC`, a.currentExploration(), assetIDJSON)
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+diff --git a/api/constraints.go b/api/constraints.go
+index 6d777f2..305c747 100644
+--- a/api/constraints.go
++++ b/api/constraints.go
+@@ -12,7 +12,7 @@ func (a *API) registerConstraintsRoutes(mux *http.ServeMux) {
+ }
+ 
+ func (a *API) handleConstraints(w http.ResponseWriter, r *http.Request) {
+-	constraints, err := a.store.ListConstraints(r.Context(), a.explorationID)
++	constraints, err := a.store.ListConstraints(r.Context(), a.currentExploration())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+@@ -29,7 +29,7 @@ func (a *API) handleAddConstraint(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "kind and text are required")
+ 		return
+ 	}
+-	id, err := a.store.AddConstraint(r.Context(), a.explorationID, body.Kind, body.Text, "web-ui")
++	id, err := a.store.AddConstraint(r.Context(), a.currentExploration(), body.Kind, body.Text, "web-ui")
+ 	if err != nil {
+ 		slog.Error("add constraint", "err", err)
+ 		writeError(w, http.StatusInternalServerError, "internal error")
+diff --git a/api/coverage.go b/api/coverage.go
+index 413cdaa..257dd5a 100644
+--- a/api/coverage.go
++++ b/api/coverage.go
+@@ -25,7 +25,7 @@ func (a *API) handleCoverage(w http.ResponseWriter, r *http.Request) {
+ 		})
+ 		return
+ 	}
+-	stats, err := cs.CoverageStats(a.taskID)
++	stats, err := cs.CoverageStats(a.currentTask())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+@@ -34,7 +34,7 @@ func (a *API) handleCoverage(w http.ResponseWriter, r *http.Request) {
+ }
+ 
+ func (a *API) handleCoverageGaps(w http.ResponseWriter, r *http.Request) {
+-	gaps, err := a.store.ListCoverageGaps(r.Context(), a.taskID, a.explorationID)
++	gaps, err := a.store.ListCoverageGaps(r.Context(), a.currentTask(), a.currentExploration())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+diff --git a/api/credentials.go b/api/credentials.go
+index 0fa7515..4dcbf61 100644
+--- a/api/credentials.go
++++ b/api/credentials.go
+@@ -9,7 +9,7 @@ func (a *API) registerCredentialsRoutes(mux *http.ServeMux) {
+ }
+ 
+ func (a *API) handleCredentials(w http.ResponseWriter, r *http.Request) {
+-	creds, err := a.store.ListCredentials(r.Context(), a.taskID)
++	creds, err := a.store.ListCredentials(r.Context(), a.currentTask())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+diff --git a/api/engagement.go b/api/engagement.go
+index af57030..4b251e9 100644
+--- a/api/engagement.go
++++ b/api/engagement.go
+@@ -22,20 +22,20 @@ func (a *API) registerEngagementRoutes(mux *http.ServeMux) {
+ 
+ func (a *API) handleEngagement(w http.ResponseWriter, r *http.Request) {
+ 	ctx := r.Context()
+-	overview, err := a.store.GraphOverview(ctx, a.explorationID)
++	overview, err := a.store.GraphOverview(ctx, a.currentExploration())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+ 	}
+-	desc, goal, _ := a.store.Root(ctx, a.explorationID)
++	desc, goal, _ := a.store.Root(ctx, a.currentExploration())
+ 
+ 	// Flatten the overview into the top-level response so the frontend
+ 	// can read fields like goals, open_intents, etc. directly.
+ 	flat := map[string]any{}
+ 	b, _ := json.Marshal(overview)
+ 	json.Unmarshal(b, &flat)
+-	flat["task_id"] = a.taskID
+-	flat["exploration_id"] = a.explorationID
++	flat["task_id"] = a.currentTask()
++	flat["exploration_id"] = a.currentExploration()
+ 	flat["description"] = desc
+ 	flat["goal"] = goal
+ 	writeJSON(w, http.StatusOK, flat)
+@@ -43,12 +43,12 @@ func (a *API) handleEngagement(w http.ResponseWriter, r *http.Request) {
+ 
+ func (a *API) handleGraph(w http.ResponseWriter, r *http.Request) {
+ 	ctx := r.Context()
+-	nodes, err := a.store.ListNodes(ctx, a.explorationID, "", 0)
++	nodes, err := a.store.ListNodes(ctx, a.currentExploration(), "", 0)
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+ 	}
+-	edges, err := a.store.Edges(ctx, a.explorationID, 0)
++	edges, err := a.store.Edges(ctx, a.currentExploration(), 0)
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+@@ -89,7 +89,7 @@ func (a *API) handleReopenNode(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, fmt.Sprintf("reason is longer than %d characters", maxReopenReason))
+ 		return
+ 	}
+-	res, err := a.store.ReopenNode(r.Context(), a.explorationID, id, "web-ui", reason)
++	res, err := a.store.ReopenNode(r.Context(), a.currentExploration(), id, "web-ui", reason)
+ 	switch {
+ 	case errors.Is(err, tools.ErrNodeNotFound):
+ 		writeError(w, http.StatusNotFound, "node not found")
+@@ -128,7 +128,7 @@ func (a *API) handleSearch(w http.ResponseWriter, r *http.Request) {
+ 	ql := strings.ToLower(q)
+ 	var results []searchResult
+ 
+-	findings, err := a.store.ListFindings(ctx, a.explorationID)
++	findings, err := a.store.ListFindings(ctx, a.currentExploration())
+ 	if err == nil {
+ 		n := 0
+ 		for _, f := range findings {
+@@ -149,7 +149,7 @@ func (a *API) handleSearch(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 
+ 	assets, _, err := a.store.ListAssets(ctx, tools.AssetFilter{
+-		TaskID: a.taskID,
++		TaskID: a.currentTask(),
+ 		DSL:    q,
+ 		Limit:  5,
+ 	})
+@@ -165,7 +165,7 @@ func (a *API) handleSearch(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 	}
+ 
+-	nodes, err := a.store.ListNodes(ctx, a.explorationID, "", 0)
++	nodes, err := a.store.ListNodes(ctx, a.currentExploration(), "", 0)
+ 	if err == nil {
+ 		n := 0
+ 		for _, nd := range nodes {
+diff --git a/api/findings.go b/api/findings.go
+index 63f2d17..ce67727 100644
+--- a/api/findings.go
++++ b/api/findings.go
+@@ -33,7 +33,7 @@ func (a *API) findingTimestamps(ctx context.Context) map[int64]time.Time {
+ 	}
+ 	rows, err := q.QueryContext(ctx,
+ 		`SELECT f.id, f.created_at FROM findings f JOIN tasks t ON t.id = f.task_id WHERE t.exploration_id = $1`,
+-		a.explorationID)
++		a.currentExploration())
+ 	if err != nil {
+ 		return nil
+ 	}
+@@ -50,7 +50,7 @@ func (a *API) findingTimestamps(ctx context.Context) map[int64]time.Time {
+ }
+ 
+ func (a *API) handleFindings(w http.ResponseWriter, r *http.Request) {
+-	findings, err := a.store.ListFindings(r.Context(), a.explorationID)
++	findings, err := a.store.ListFindings(r.Context(), a.currentExploration())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+@@ -76,7 +76,7 @@ func (a *API) handleFindingDetail(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "invalid finding id")
+ 		return
+ 	}
+-	findings, err := a.store.ListFindings(r.Context(), a.explorationID)
++	findings, err := a.store.ListFindings(r.Context(), a.currentExploration())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+diff --git a/api/hints.go b/api/hints.go
+index dcfca98..3295933 100644
+--- a/api/hints.go
++++ b/api/hints.go
+@@ -19,7 +19,7 @@ func (a *API) registerHintsRoutes(mux *http.ServeMux) {
+ }
+ 
+ func (a *API) handleListHints(w http.ResponseWriter, r *http.Request) {
+-	hints, err := a.store.ListHints(r.Context(), a.explorationID)
++	hints, err := a.store.ListHints(r.Context(), a.currentExploration())
+ 	if err != nil {
+ 		slog.Error("list hints", "err", err)
+ 		writeError(w, http.StatusInternalServerError, "internal error")
+@@ -44,7 +44,7 @@ func (a *API) handleAddHint(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "text is required")
+ 		return
+ 	}
+-	id, err := tools.AddHint(r.Context(), a.store, a.explorationID, body.Text, body.ExpiresAt, tools.OriginWebUI, nil)
++	id, err := tools.AddHint(r.Context(), a.store, a.currentExploration(), body.Text, body.ExpiresAt, tools.OriginWebUI, nil)
+ 	if errors.Is(err, tools.ErrInvalidHint) {
+ 		writeError(w, http.StatusBadRequest, err.Error())
+ 		return
+@@ -76,7 +76,7 @@ func (a *API) handleReactivateHint(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, fmt.Sprintf("reason is longer than %d characters", tools.MaxHintNote))
+ 		return
+ 	}
+-	err := a.store.ReactivateHint(r.Context(), a.explorationID, id, "web-ui", reason)
++	err := a.store.ReactivateHint(r.Context(), a.currentExploration(), id, "web-ui", reason)
+ 	switch {
+ 	case errors.Is(err, tools.ErrNodeNotFound), errors.Is(err, tools.ErrNotHint):
+ 		writeError(w, http.StatusNotFound, "hint not found")
+diff --git a/api/intercept_enforce.go b/api/intercept_enforce.go
+index c02bae9..6ab4219 100644
+--- a/api/intercept_enforce.go
++++ b/api/intercept_enforce.go
+@@ -1228,7 +1228,7 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
+ 		return deny("Blocked: this call's input has more than one key that reads as command, differing only in case. Send the command once, as command."), nil
+ 	}
+ 	if ws, ok := a.shellWorkspace(runner, call); ok {
+-		msg, rr, err := checkCommand(ctx, a.store, a.taskID, call.command(), ws)
++		msg, rr, err := checkCommand(ctx, a.store, a.currentTask(), call.command(), ws)
+ 		if err != nil {
+ 			return hookDecision{}, err
+ 		}
+diff --git a/api/scope.go b/api/scope.go
+index 6fc7cd1..c72856e 100644
+--- a/api/scope.go
++++ b/api/scope.go
+@@ -18,7 +18,7 @@ func (a *API) registerScopeRoutes(mux *http.ServeMux) {
+ }
+ 
+ func (a *API) handleScope(w http.ResponseWriter, r *http.Request) {
+-	entries, err := a.store.ListScopeEntries(r.Context(), a.taskID)
++	entries, err := a.store.ListScopeEntries(r.Context(), a.currentTask())
+ 	if err != nil {
+ 		slog.Error("list scope", "err", err)
+ 		writeError(w, http.StatusInternalServerError, "internal error")
+@@ -37,7 +37,7 @@ func (a *API) handleAddScope(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "kind and value are required")
+ 		return
+ 	}
+-	if _, err := a.store.AddTaskScope(r.Context(), a.taskID, strings.TrimSpace(body.Kind), body.Value, body.Reason, "manual"); err != nil {
++	if _, err := a.store.AddTaskScope(r.Context(), a.currentTask(), strings.TrimSpace(body.Kind), body.Value, body.Reason, "manual"); err != nil {
+ 		writeError(w, http.StatusBadRequest, err.Error())
+ 		return
+ 	}
+@@ -61,7 +61,7 @@ func (a *API) changeScope(w http.ResponseWriter, r *http.Request, action string,
+ 		writeError(w, http.StatusBadRequest, "invalid scope entry")
+ 		return
+ 	}
+-	err := change(r.Context(), a.taskID, table, id)
++	err := change(r.Context(), a.currentTask(), table, id)
+ 	switch {
+ 	case errors.Is(err, tools.ErrScopeEntryNotFound):
+ 		writeError(w, http.StatusNotFound, err.Error())
+diff --git a/api/tasks.go b/api/tasks.go
+index 7341bcb..c580e07 100644
+--- a/api/tasks.go
++++ b/api/tasks.go
+@@ -33,14 +33,14 @@ type taskSummary struct {
+ 
+ func (a *API) handleTasks(w http.ResponseWriter, r *http.Request) {
+ 	ctx := r.Context()
+-	overview, err := a.store.GraphOverview(ctx, a.explorationID)
++	overview, err := a.store.GraphOverview(ctx, a.currentExploration())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+ 	}
+-	_, goal, _ := a.store.Root(ctx, a.explorationID)
++	_, goal, _ := a.store.Root(ctx, a.currentExploration())
+ 
+-	_, assetTotal, err := a.store.ListAssets(ctx, tools.AssetFilter{TaskID: a.taskID, Limit: 1})
++	_, assetTotal, err := a.store.ListAssets(ctx, tools.AssetFilter{TaskID: a.currentTask(), Limit: 1})
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+@@ -52,7 +52,7 @@ func (a *API) handleTasks(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 
+ 	t := taskSummary{
+-		ID:     a.taskID,
++		ID:     a.currentTask(),
+ 		Title:  goal,
+ 		Status: status,
+ 		Stats: taskStats{
+@@ -62,7 +62,7 @@ func (a *API) handleTasks(w http.ResponseWriter, r *http.Request) {
+ 		},
+ 	}
+ 	if tg, ok := a.store.(taskGetter); ok {
+-		if task, err := tg.GetTask(a.taskID); err == nil && task != nil {
++		if task, err := tg.GetTask(a.currentTask()); err == nil && task != nil {
+ 			t.CreatedAt = task.CreatedAt.Format(time.RFC3339)
+ 			if t.Title == "" {
+ 				t.Title = task.Name
+@@ -77,7 +77,7 @@ func (a *API) coveragePct() int {
+ 	if !ok {
+ 		return 0
+ 	}
+-	stats, err := cs.CoverageStats(a.taskID)
++	stats, err := cs.CoverageStats(a.currentTask())
+ 	if err != nil {
+ 		return 0
+ 	}
+@@ -90,12 +90,12 @@ func (a *API) coveragePct() int {
+ 
+ func (a *API) handleTaskGoals(w http.ResponseWriter, r *http.Request) {
+ 	id, ok := parseID(r)
+-	if !ok || id != a.taskID {
++	if !ok || id != a.currentTask() {
+ 		writeError(w, http.StatusNotFound, "task not found")
+ 		return
+ 	}
+ 	ctx := r.Context()
+-	overview, err := a.store.GraphOverview(ctx, a.explorationID)
++	overview, err := a.store.GraphOverview(ctx, a.currentExploration())
+ 	if err != nil {
+ 		writeError(w, http.StatusInternalServerError, err.Error())
+ 		return
+@@ -104,6 +104,6 @@ func (a *API) handleTaskGoals(w http.ResponseWriter, r *http.Request) {
+ 		writeJSON(w, http.StatusOK, overview.Goals)
+ 		return
+ 	}
+-	_, goal, _ := a.store.Root(ctx, a.explorationID)
++	_, goal, _ := a.store.Root(ctx, a.currentExploration())
+ 	writeJSON(w, http.StatusOK, []map[string]any{{"id": 0, "label": goal, "state": "open"}})
+ }
+diff --git a/api/wrapup.go b/api/wrapup.go
+index 241f83c..f75b0da 100644
+--- a/api/wrapup.go
++++ b/api/wrapup.go
+@@ -1,6 +1,7 @@
+ package api
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"log/slog"
+@@ -40,7 +41,7 @@ func (a *API) registerWrapupRoutes(mux *http.ServeMux) {
+ }
+ 
+ func (a *API) handleGetWrapup(w http.ResponseWriter, r *http.Request) {
+-	state, err := tools.CurrentWrapup(r.Context(), a.store, a.explorationID)
++	state, err := tools.CurrentWrapup(r.Context(), a.store, a.currentExploration())
+ 	if err != nil {
+ 		slog.Error("get wrap-up", "err", err)
+ 		writeError(w, http.StatusInternalServerError, "internal error")
+@@ -49,6 +50,29 @@ func (a *API) handleGetWrapup(w http.ResponseWriter, r *http.Request) {
+ 	writeJSON(w, http.StatusOK, a.newWrapupResponse(state))
+ }
+ 
++// setArchived mirrors a manual wrap-up in the engagement status: setting a
++// wrap-up archives the engagement, clearing one reopens it. Stores without
++// the methods (test fakes) skip the change.
++func setArchived(ctx context.Context, st tools.Store, explorationID int64, archived bool) {
++	type engagementStatusStore interface {
++		ArchiveExploration(ctx context.Context, explorationID int64) (bool, error)
++		ReopenArchivedExploration(ctx context.Context, explorationID int64) (bool, error)
++	}
++	es, ok := st.(engagementStatusStore)
++	if !ok {
++		return
++	}
++	var err error
++	if archived {
++		_, err = es.ArchiveExploration(ctx, explorationID)
++	} else {
++		_, err = es.ReopenArchivedExploration(ctx, explorationID)
++	}
++	if err != nil {
++		slog.Error("updating the engagement status after wrap-up", "err", err)
++	}
++}
++
+ // handleSetWrapup sets the engagement's wrap-up as a manual request, or
+ // clears it with level none.
+ func (a *API) handleSetWrapup(w http.ResponseWriter, r *http.Request) {
+@@ -60,7 +84,7 @@ func (a *API) handleSetWrapup(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusBadRequest, "invalid body")
+ 		return
+ 	}
+-	state, err := tools.SignalWrapup(r.Context(), a.store, a.explorationID, tools.WrapupSignal{
++	state, err := tools.SignalWrapup(r.Context(), a.store, a.currentExploration(), tools.WrapupSignal{
+ 		Level: body.Level, Reason: body.Reason, Source: tools.OriginWebUI, Window: tools.WindowManual,
+ 	})
+ 	if errors.Is(err, tools.ErrInvalidWrapup) {
+@@ -72,6 +96,7 @@ func (a *API) handleSetWrapup(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusInternalServerError, "internal error")
+ 		return
+ 	}
++	setArchived(r.Context(), a.store, a.currentExploration(), state.Level != tools.WrapupNone)
+ 	if a.wrapupChanged != nil {
+ 		a.wrapupChanged()
+ 	}
+diff --git a/api/wrapup_test.go b/api/wrapup_test.go
+index 3a31420..461871f 100644
+--- a/api/wrapup_test.go
++++ b/api/wrapup_test.go
+@@ -126,6 +126,46 @@ func TestWrapupToolsBroadcastWrapupChanged(t *testing.T) {
+ 	}
+ }
+ 
++// archivingMockStore records the engagement-status changes the wrap-up
++// endpoints should mirror.
++type archivingMockStore struct {
++	*mockStore
++	archived, reopened []int64
++}
++
++func (m *archivingMockStore) ArchiveExploration(_ context.Context, explorationID int64) (bool, error) {
++	m.archived = append(m.archived, explorationID)
++	return true, nil
++}
++
++func (m *archivingMockStore) ReopenArchivedExploration(_ context.Context, explorationID int64) (bool, error) {
++	m.reopened = append(m.reopened, explorationID)
++	return true, nil
++}
++
++func TestWrapupAPIArchivesEngagement(t *testing.T) {
++	a := newTestAPI(&archivingMockStore{mockStore: &mockStore{}})
++	h := a.Handler()
++
++	if rec := hintRequest(h, http.MethodPost, "/api/wrapup", `{"level":"hard","reason":"done hunting"}`); rec.Code != http.StatusOK {
++		t.Fatalf("POST hard = %d %s", rec.Code, rec.Body.String())
++	}
++	st := a.store.(*archivingMockStore)
++	if len(st.archived) != 1 || st.archived[0] != 10 || len(st.reopened) != 0 {
++		t.Errorf("POST hard archived %v reopened %v, want [10] []", st.archived, st.reopened)
++	}
++
++	if rec := hintRequest(h, http.MethodPost, "/api/wrapup", `{"level":"none"}`); rec.Code != http.StatusOK {
++		t.Fatalf("POST none = %d %s", rec.Code, rec.Body.String())
++	}
++	if len(st.reopened) != 1 || st.reopened[0] != 10 {
++		t.Errorf("POST none reopened %v, want [10]", st.reopened)
++	}
++	if len(st.archived) != 1 {
++		t.Errorf("POST none archived %v, want the single earlier archive", st.archived)
++	}
++}
++
+ func TestWrapupDecisionAPI(t *testing.T) {
+ 	st := &mockStore{}
+ 	r := NewRunner(writeFakeClaude(t, "cat >/dev/null\n"), "/tmp/mcp.json", t.TempDir(), 2)
+diff --git a/cmd/artex-cc/alerts.go b/cmd/artex-cc/alerts.go
+index 6fd6ca7..00d259f 100644
+--- a/cmd/artex-cc/alerts.go
++++ b/cmd/artex-cc/alerts.go
+@@ -59,6 +59,12 @@ func handleRemoteChange(web *api.API, c store.Change) {
+ 		web.RelayAlert(c.Alert)
+ 		return
+ 	}
++	// Another process switched its current engagement: the web UI follows,
++	// since the switcher already persisted the pointer file.
++	if c.EngagementSwitch() && c.TaskID > 0 && c.ExplorationID > 0 {
++		web.SetActiveEngagement(c.TaskID, c.ExplorationID)
++		return
++	}
+ 	web.NotifyChange(c.Tool)
+ }
+ 
+diff --git a/cmd/artex-cc/main.go b/cmd/artex-cc/main.go
+index d3a955d..31f7947 100644
+--- a/cmd/artex-cc/main.go
++++ b/cmd/artex-cc/main.go
+@@ -193,6 +193,31 @@ func agentScopeAutoApprove(engagement bool, env string) (bool, error) {
+ 	return b, nil
+ }
+ 
++// persistEngagementPointer writes the current-engagement pointer file serve
++// loads at startup, so a runtime switch survives restarts and the web UI
++// follows the same engagement the tools operate on.
++func persistEngagementPointer(dataDir string, st *store.Store, taskID int64) {
++	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 5*time.Second)
++	defer cancel()
++	eng, err := st.GetEngagement(ctx, taskID)
++	if err != nil || eng == nil {
++		slog.Warn("persisting the current engagement failed: engagement lookup", "task_id", taskID, "err", err)
++		return
++	}
++	cfg, err := config.LoadEngagement(dataDir)
++	if err != nil {
++		slog.Warn("persisting the current engagement failed: pointer load", "err", err)
++		return
++	}
++	cfg.TaskID, cfg.ExplorationID = eng.ID, eng.ExplorationID
++	cfg.Goal, cfg.Description = eng.Goal, eng.Description
++	if err := config.SaveEngagement(dataDir, cfg); err != nil {
++		slog.Warn("persisting the current engagement failed: pointer save", "err", err)
++		return
++	}
++	slog.Info("current engagement pointer saved", "task_id", eng.ID, "exploration_id", eng.ExplorationID)
++}
++
+ // allowedHosts resolves --allowed-host and ARTEX_ALLOWED_HOSTS. Each value may
+ // hold several comma-separated hosts; flags win over the env var. stdio is
+ // refused because it has no HTTP listener to put behind a proxy.
+@@ -914,8 +939,24 @@ func cmdServe(args []string) {
+ 		serveListen = ""
+ 	}
+ 	dbEndpoints, _ := store.DSNEndpoints(dsn)
++	// currentTaskID follows engagement switches at runtime: executors'
++	// egress must stay confined to the scope of the engagement agents are
++	// working on now, not the one serve started with.
++	currentTaskID := func() int64 {
++		if srv != nil {
++			if id, _ := srv.ActiveEngagement(); id > 0 {
++				return id
++			}
++		}
++		if restAPI != nil {
++			if id, _ := restAPI.ActiveEngagement(); id > 0 {
++				return id
++			}
++		}
++		return engCfg.TaskID
++	}
+ 	removeEgress, err := setupExecEgress(ctx, execCfg, chatShell, proxyListen, socksListen, serveListen, dbEndpoints, func(ctx context.Context) ([]tools.ScopeRule, error) {
+-		return s.ListScopeRules(ctx, engCfg.TaskID)
++		return s.ListScopeRules(ctx, currentTaskID())
+ 	}, auditLog, func() {
+ 		egressFailed.Store(true)
+ 		tools.StopExecs()
+@@ -943,6 +984,14 @@ func cmdServe(args []string) {
+ 			slog.Warn("publishing change failed", "tool", name, "err", err)
+ 		}
+ 	}))
++	// A runtime engagement switch persists the pointer file a restart and
++	// the web UI fall back to, and re-points the web UI without one.
++	srvOpts = append(srvOpts, mcpserver.WithEngagementChanged(func(taskID, explorationID int64) {
++		persistEngagementPointer(*dataDir, s, taskID)
++		if restAPI != nil {
++			restAPI.SetActiveEngagement(taskID, explorationID)
++		}
++	}))
+ 	alerts := alertRelay{web: restAPI, origin: changeOrigin, engagement: func() (int64, int64) { return srv.ActiveEngagement() }, publish: s.PublishChange}
+ 	srvOpts = append(srvOpts, mcpserver.WithReleaseNotifier(alerts.sessionReleased))
+ 	if runner != nil {
+@@ -979,7 +1028,12 @@ func cmdServe(args []string) {
+ 		go pscope.run(ctx, proxyScopeRefresh)
+ 	}
+ 	if restAPI != nil {
+-		webExploration := func() int64 { return engCfg.ExplorationID }
++		// The listener follows the web UI's current engagement, so it keeps
++		// receiving changes after a runtime switch.
++		webExploration := func() int64 {
++			_, expID := restAPI.ActiveEngagement()
++			return expID
++		}
+ 		go store.ListenChanges(ctx, dsn, changeOrigin, webExploration, func(c store.Change) {
+ 			handleRemoteChange(restAPI, c)
+ 		})
+diff --git a/mcpserver/server.go b/mcpserver/server.go
+index a206304..8e539d9 100644
+--- a/mcpserver/server.go
++++ b/mcpserver/server.go
+@@ -32,24 +32,25 @@ type Server struct {
+ 	// (protocol 2026-07-28), which have no session to end.
+ 	sessionless identitySeen
+ 
+-	store         tools.Store
+-	engMu         sync.RWMutex
+-	taskID        int64
+-	explorationID int64
+-	traffic       *traffic.Traffic
+-	audit         tools.AuditEmitter
+-	evidence      *evidence.Store
+-	execCfg       tools.ExecConfig
+-	riskScorer    tools.RiskScorer
+-	notifier      ToolNotifier
+-	onRelease     func(holder string, claims int64)
+-	wrapup        *wrapupCache
+-	callHook      func(identity string) (done func())
+-	version       string
+-	auditKey      []byte
+-	claudeSession string
+-	toolCalls     *toolCallAudit
+-	stdioOpts     []server.StdioOption
++	store             tools.Store
++	engMu             sync.RWMutex
++	taskID            int64
++	explorationID     int64
++	traffic           *traffic.Traffic
++	audit             tools.AuditEmitter
++	evidence          *evidence.Store
++	execCfg           tools.ExecConfig
++	riskScorer        tools.RiskScorer
++	notifier          ToolNotifier
++	engagementChanged func(taskID, explorationID int64)
++	onRelease         func(holder string, claims int64)
++	wrapup            *wrapupCache
++	callHook          func(identity string) (done func())
++	version           string
++	auditKey          []byte
++	claudeSession     string
++	toolCalls         *toolCallAudit
++	stdioOpts         []server.StdioOption
+ 
+ 	maskCreds      bool
+ 	unreadableSeen atomic.Bool
+@@ -112,6 +113,15 @@ func WithNotifier(fn ToolNotifier) Option {
+ 	return func(s *Server) { s.notifier = fn }
+ }
+ 
++// WithEngagementChanged returns an Option that installs a callback invoked
++// after the server's current engagement changes — through switch_engagement,
++// or create_engagement, which switches to the engagement it created — with
++// the new ids, so the process can persist the current-engagement pointer
++// and re-point the web UI at the new engagement.
++func WithEngagementChanged(fn func(taskID, explorationID int64)) Option {
++	return func(s *Server) { s.engagementChanged = fn }
++}
++
+ // WithReleaseNotifier returns an Option that installs a callback invoked with
+ // each holder whose claims an ended session released, by its label.
+ func WithReleaseNotifier(fn func(holder string, claims int64)) Option {
+@@ -170,6 +180,12 @@ func New(registry *tools.Registry, opts ...Option) *Server {
+ 		server.WithHooks(hooks),
+ 	)
+ 
++	// create_engagement switches the server to what it creates; wrap the
++	// base tool before the tools are added, so the wrapped one is served.
++	if s.store != nil && s.explorationID > 0 {
++		s.wrapCreateEngagementTool(registry)
++	}
++
+ 	for _, t := range registry.Tools() {
+ 		s.addTool(t)
+ 	}
+diff --git a/mcpserver/switch.go b/mcpserver/switch.go
+index 0cb55f4..75f4165 100644
+--- a/mcpserver/switch.go
++++ b/mcpserver/switch.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"log/slog"
+ 
+ 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+ )
+@@ -13,7 +14,8 @@ func (s *Server) switchEngagementTool() tools.Tool {
+ 		Name:     "switch_engagement",
+ 		Category: tools.CategoryEngagement,
+ 		Description: "Switch to a different engagement without restarting the server. " +
+-			"All tools will be re-registered to operate on the new engagement.",
++			"All tools will be re-registered to operate on the new engagement, and the current-engagement pointer is " +
++			"persisted, so the web UI and any restart follow the switch.",
+ 		Schema: map[string]any{
+ 			"type": "object",
+ 			"properties": map[string]any{
+@@ -32,35 +34,94 @@ func (s *Server) switchEngagementTool() tools.Tool {
+ 				return tools.Result{Content: "task_id is required", IsError: true}, nil
+ 			}
+ 
+-			eng, err := s.store.GetEngagement(ctx, a.TaskID)
++			eng, err := s.switchTo(ctx, a.TaskID)
+ 			if err != nil {
+ 				return tools.Result{Content: err.Error(), IsError: true}, nil
+ 			}
+-			if eng == nil {
+-				return tools.Result{Content: fmt.Sprintf("engagement %d not found", a.TaskID), IsError: true}, nil
+-			}
++			s.notifyEngagementChanged(eng)
++			return tools.Result{Content: fmt.Sprintf("switched to engagement %d (exploration %d): %s", eng.ID, eng.ExplorationID, eng.Goal)}, nil
++		},
++	}
++}
+ 
+-			reg := tools.NewRegistry()
+-			tools.RegisterAll(reg, s.store, eng.ID, eng.ExplorationID)
+-			if s.evidence != nil {
+-				tools.RegisterEvidenceTools(reg, s.evidence, s.store, eng.ID, s.execCfg, s.riskScorer)
+-			}
+-			if s.traffic != nil {
+-				tools.RegisterTrafficTools(reg, s.traffic, s.store, eng.ID, eng.ExplorationID, s.audit)
+-			}
++// switchTo re-registers every tool for the engagement's exploration and
++// makes it the server's current engagement. The caller notifies the
++// engagementChanged watchers with the new ids.
++func (s *Server) switchTo(ctx context.Context, taskID int64) (*tools.EngagementDetail, error) {
++	if taskID <= 0 {
++		return nil, fmt.Errorf("task_id is required")
++	}
+ 
+-			// Held across re-registration so concurrent switches cannot leave the
+-			// active IDs pointing at one engagement and the tools at another.
+-			s.engMu.Lock()
+-			s.taskID = eng.ID
+-			s.explorationID = eng.ExplorationID
+-			s.registry = reg
+-			for _, t := range reg.Tools() {
+-				s.addTool(t)
+-			}
+-			s.engMu.Unlock()
++	eng, err := s.store.GetEngagement(ctx, taskID)
++	if err != nil {
++		return nil, err
++	}
++	if eng == nil {
++		return nil, fmt.Errorf("engagement %d not found", taskID)
++	}
+ 
+-			return tools.Result{Content: fmt.Sprintf("switched to engagement %d (exploration %d): %s", eng.ID, eng.ExplorationID, eng.Goal)}, nil
+-		},
++	reg := tools.NewRegistry()
++	tools.RegisterAll(reg, s.store, eng.ID, eng.ExplorationID)
++	s.wrapCreateEngagementTool(reg)
++	if s.evidence != nil {
++		tools.RegisterEvidenceTools(reg, s.evidence, s.store, eng.ID, s.execCfg, s.riskScorer)
++	}
++	if s.traffic != nil {
++		tools.RegisterTrafficTools(reg, s.traffic, s.store, eng.ID, eng.ExplorationID, s.audit)
++	}
++
++	// Held across re-registration so concurrent switches cannot leave the
++	// active IDs pointing at one engagement and the tools at another.
++	s.engMu.Lock()
++	s.taskID = eng.ID
++	s.explorationID = eng.ExplorationID
++	s.registry = reg
++	for _, t := range reg.Tools() {
++		s.addTool(t)
++	}
++	s.engMu.Unlock()
++
++	return eng, nil
++}
++
++// notifyEngagementChanged fires the WithEngagementChanged hook with the new
++// active ids, outside the registry lock.
++func (s *Server) notifyEngagementChanged(eng *tools.EngagementDetail) {
++	if s.engagementChanged == nil || eng == nil {
++		return
++	}
++	s.engagementChanged(eng.ID, eng.ExplorationID)
++}
++
++// wrapCreateEngagementTool makes create_engagement switch the server to the
++// engagement it created, so a new engagement becomes the current one for
++// every client of this process, and the engagementChanged hook can persist
++// the pointer and re-point the web UI.
++func (s *Server) wrapCreateEngagementTool(reg *tools.Registry) {
++	base, ok := reg.Lookup("create_engagement")
++	if !ok {
++		return
++	}
++	wrapped := base
++	wrapped.Description = base.Description + " The new engagement becomes the server's current engagement."
++	wrapped.Run = func(ctx context.Context, in json.RawMessage) (tools.Result, error) {
++		res, err := base.Run(ctx, in)
++		if err != nil || res.IsError {
++			return res, err
++		}
++		var created struct {
++			TaskID int64 `json:"task_id"`
++		}
++		if json.Unmarshal([]byte(res.Content), &created) != nil || created.TaskID <= 0 {
++			return res, nil
++		}
++		eng, err := s.switchTo(ctx, created.TaskID)
++		if err != nil {
++			slog.Warn("create_engagement: switching to the new engagement failed; call switch_engagement", "task_id", created.TaskID, "err", err)
++			return res, nil
++		}
++		s.notifyEngagementChanged(eng)
++		return res, nil
+ 	}
++	reg.Replace(wrapped)
+ }
+diff --git a/mcpserver/switch_wrap_test.go b/mcpserver/switch_wrap_test.go
+new file mode 100644
+index 0000000..18a35a0
+--- /dev/null
++++ b/mcpserver/switch_wrap_test.go
+@@ -0,0 +1,153 @@
++package mcpserver_test
++
++import (
++	"context"
++	"encoding/json"
++	"strings"
++	"sync"
++	"testing"
++
++	"github.com/SREsAreHumanToo/ARTEX-CC/mcpserver"
++	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
++)
++
++// createSwitchStore serves two engagements: the one the server starts on
++// (task 1) and the one create_engagement creates (task 42).
++type createSwitchStore struct {
++	tools.Store
++	created int
++}
++
++func (m *createSwitchStore) CreateEngagement(_ context.Context, goal, description string) (int64, int64, error) {
++	m.created++
++	return 42, 420, nil
++}
++
++func (m *createSwitchStore) GetWrapup(_ context.Context, _ int64) (*tools.WrapupRows, error) {
++	return &tools.WrapupRows{}, nil
++}
++
++func (m *createSwitchStore) GetEngagement(_ context.Context, id int64) (*tools.EngagementDetail, error) {
++	switch id {
++	case 1:
++		return &tools.EngagementDetail{
++			EngagementSummary: tools.EngagementSummary{ID: 1, ExplorationID: 10, Goal: "old goal", Status: "open"},
++			Description:       "old desc",
++		}, nil
++	case 42:
++		return &tools.EngagementDetail{
++			EngagementSummary: tools.EngagementSummary{ID: 42, ExplorationID: 420, Goal: "new goal", Status: "open"},
++			Description:       "new desc",
++		}, nil
++	}
++	return nil, nil
++}
++
++func TestCreateEngagementSwitchesServer(t *testing.T) {
++	t.Parallel()
++	store := &createSwitchStore{}
++	reg := tools.NewRegistry()
++	tools.RegisterAll(reg, store, 1, 10)
++
++	var mu sync.Mutex
++	changed := map[int64]int64{}
++	srv := mcpserver.New(reg,
++		mcpserver.WithEngagement(store, 1, 10),
++		mcpserver.WithEngagementChanged(func(taskID, explorationID int64) {
++			mu.Lock()
++			changed[taskID] = explorationID
++			mu.Unlock()
++		}),
++	)
++
++	if id, exp := srv.ActiveEngagement(); id != 1 || exp != 10 {
++		t.Fatalf("before create: active = %d/%d, want 1/10", id, exp)
++	}
++
++	// The wrap replaces create_engagement in place, so the registry serves
++	// the switching version.
++	tool, ok := reg.Lookup("create_engagement")
++	if !ok {
++		t.Fatal("create_engagement not registered")
++	}
++	res, err := tool.Run(context.Background(), json.RawMessage(`{"goal":"new goal"}`))
++	if err != nil || res.IsError {
++		t.Fatalf("create_engagement = %q err %v", res.Content, err)
++	}
++	var created struct {
++		TaskID        int64 `json:"task_id"`
++		ExplorationID int64 `json:"exploration_id"`
++	}
++	if json.Unmarshal([]byte(res.Content), &created) != nil || created.TaskID != 42 || created.ExplorationID != 420 {
++		t.Fatalf("create_engagement result = %q", res.Content)
++	}
++
++	if id, exp := srv.ActiveEngagement(); id != 42 || exp != 420 {
++		t.Errorf("after create: active = %d/%d, want 42/420", id, exp)
++	}
++	mu.Lock()
++	got := changed[42]
++	mu.Unlock()
++	if got != 420 {
++		t.Errorf("engagementChanged hook = %d, want exploration 420", got)
++	}
++
++	// The re-registered registry carries the wrapped create_engagement too,
++	// so a second engagement switches the server again.
++	tool, ok = reg.Lookup("create_engagement")
++	if !ok {
++		t.Fatal("create_engagement missing after the switch")
++	}
++	if _, err := tool.Run(context.Background(), json.RawMessage(`{"goal":"another"}`)); err != nil {
++		t.Fatalf("second create_engagement: %v", err)
++	}
++	if store.created != 2 {
++		t.Errorf("create_engagement ran %d times, want 2", store.created)
++	}
++}
++
++func TestSwitchEngagementFiresHook(t *testing.T) {
++	t.Parallel()
++	store := &createSwitchStore{}
++	reg := tools.NewRegistry()
++	tools.RegisterAll(reg, store, 1, 10)
++
++	var mu sync.Mutex
++	changed := map[int64]int64{}
++	addr := startTestServerWithOpts(t, reg,
++		mcpserver.WithEngagement(store, 1, 10),
++		mcpserver.WithEngagementChanged(func(taskID, explorationID int64) {
++			mu.Lock()
++			changed[taskID] = explorationID
++			mu.Unlock()
++		}),
++	)
++	sid := initSession(t, addr)
++
++	_, rr := doRPC(t, addr, sid, 2, "tools/call", map[string]any{
++		"name":      "switch_engagement",
++		"arguments": map[string]any{"task_id": 42},
++	})
++	if rr.Error != nil {
++		t.Fatalf("switch_engagement: %s", rr.Error.Message)
++	}
++	var result struct {
++		Content []struct {
++			Text string `json:"text"`
++		} `json:"content"`
++		IsError bool `json:"isError"`
++	}
++	if err := json.Unmarshal(rr.Result, &result); err != nil {
++		t.Fatalf("unmarshal: %v", err)
++	}
++	if result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, "switched to engagement 42") {
++		t.Fatalf("switch_engagement result = %+v", result)
++	}
++
++	mu.Lock()
++	got := changed[42]
++	mu.Unlock()
++	if got != 420 {
++		t.Errorf("engagementChanged hook = %d, want exploration 420", got)
++	}
++}
+diff --git a/store/migrations/0016_exploration_archived.sql b/store/migrations/0016_exploration_archived.sql
+new file mode 100644
+index 0000000..7a57567
+--- /dev/null
++++ b/store/migrations/0016_exploration_archived.sql
+@@ -0,0 +1,6 @@
++-- A manual wrap-up archives the engagement: 'archived' is the resting state
++-- of an engagement someone wrapped up (request_wrapup or the web UI), and
++-- clearing the wrap-up moves it back to 'open'.
++ALTER TABLE explorations DROP CONSTRAINT IF EXISTS explorations_status_check;
++ALTER TABLE explorations ADD CONSTRAINT explorations_status_check
++    CHECK (status IN ('open','achieved','failed','archived'));
+diff --git a/store/notify.go b/store/notify.go
+index bd7689c..c20f086 100644
+--- a/store/notify.go
++++ b/store/notify.go
+@@ -91,7 +91,15 @@ func DecodeChange(payload string) (Change, error) {
+ // Relevant reports whether a process with the given origin, bound to
+ // explorationID, should act on c.
+ func (c Change) Relevant(origin string, explorationID int64) bool {
+-	return c.Origin != origin && c.ExplorationID == explorationID
++	return c.Origin != origin && (c.ExplorationID == explorationID || c.EngagementSwitch())
++}
++
++// EngagementSwitch reports whether c records a process changing its current
++// engagement — switch_engagement, or create_engagement, which switches to
++// the engagement it created. Those changes are relevant to every process
++// whatever exploration it serves now, so the web UI can follow the switch.
++func (c Change) EngagementSwitch() bool {
++	return c.Tool == "switch_engagement" || c.Tool == "create_engagement"
+ }
+ 
+ // PublishChange sends c to every process listening on ChangeChannel.
+diff --git a/store/notify_test.go b/store/notify_test.go
+index 5f9164f..6c9bbdc 100644
+--- a/store/notify_test.go
++++ b/store/notify_test.go
+@@ -85,6 +85,19 @@ func TestChangeRelevant(t *testing.T) {
+ 	if c.Relevant("local", 8) {
+ 		t.Error("change on another exploration should not be relevant")
+ 	}
++	sw := Change{Tool: "switch_engagement", TaskID: 9, ExplorationID: 8, Origin: "remote"}
++	if !sw.EngagementSwitch() {
++		t.Error("switch_engagement should be an engagement switch")
++	}
++	if !sw.Relevant("local", 7) {
++		t.Error("a remote engagement switch should be relevant on any exploration")
++	}
++	if sw.Relevant("remote", 8) {
++		t.Error("own engagement-switch echo should not be relevant")
++	}
++	if c.EngagementSwitch() {
++		t.Error("an ordinary tool change should not be an engagement switch")
++	}
+ }
+ 
+ func TestListenChangesReceivesRemoteOnly(t *testing.T) {
+diff --git a/store/schema.sql b/store/schema.sql
+index 40a791c..404ad11 100644
+--- a/store/schema.sql
++++ b/store/schema.sql
+@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS explorations (
+     description TEXT,
+     goal        TEXT NOT NULL,
+     status      TEXT NOT NULL DEFAULT 'open'
+-                  CHECK (status IN ('open','achieved','failed')),
++                  CHECK (status IN ('open','achieved','failed','archived')),
+     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+ );
+diff --git a/store/tasks.go b/store/tasks.go
+index 12236fd..d466a15 100644
+--- a/store/tasks.go
++++ b/store/tasks.go
+@@ -110,6 +110,44 @@ func (s *Store) CompleteEngagement(ctx context.Context, taskID int64, summary st
+ 	return nil
+ }
+ 
++// ArchiveExploration moves an open engagement to status archived: the
++// resting state a manual wrap-up leaves behind, so the dashboard and
++// list_engagements show it closed instead of open. It reports whether the
++// status changed.
++func (s *Store) ArchiveExploration(ctx context.Context, explorationID int64) (bool, error) {
++	tag, err := s.ExecContext(ctx,
++		`UPDATE explorations SET status = 'archived' WHERE id = $1 AND status = 'open'`, explorationID)
++	if err != nil {
++		return false, fmt.Errorf("archive exploration: %w", err)
++	}
++	if n, _ := tag.RowsAffected(); n == 0 {
++		return false, nil
++	}
++	_, _ = s.ExecContext(ctx, `
++		INSERT INTO activity (exploration_id, kind, summary)
++		VALUES ($1, 'engagement_archived', 'Engagement archived by wrap-up')`,
++		explorationID)
++	return true, nil
++}
++
++// ReopenArchivedExploration moves an archived engagement back to open, for
++// a wrap-up the operator clears. It reports whether the status changed.
++func (s *Store) ReopenArchivedExploration(ctx context.Context, explorationID int64) (bool, error) {
++	tag, err := s.ExecContext(ctx,
++		`UPDATE explorations SET status = 'open' WHERE id = $1 AND status = 'archived'`, explorationID)
++	if err != nil {
++		return false, fmt.Errorf("reopen exploration: %w", err)
++	}
++	if n, _ := tag.RowsAffected(); n == 0 {
++		return false, nil
++	}
++	_, _ = s.ExecContext(ctx, `
++		INSERT INTO activity (exploration_id, kind, summary)
++		VALUES ($1, 'engagement_reopened', 'Engagement reopened (wrap-up cleared)')`,
++		explorationID)
++	return true, nil
++}
++
+ func (s *Store) ListEngagements(ctx context.Context) ([]tools.EngagementSummary, error) {
+ 	rows, err := s.QueryContext(ctx, `
+ 		SELECT t.id, t.goal, t.description, e.status, t.exploration_id,
+diff --git a/store/tasks_db_test.go b/store/tasks_db_test.go
+index 15bf219..fd84b69 100644
+--- a/store/tasks_db_test.go
++++ b/store/tasks_db_test.go
+@@ -502,3 +502,71 @@ func TestCompleteEngagement_UpdateTaskFails(t *testing.T) {
+ 		t.Fatal(err)
+ 	}
+ }
++
++func TestArchiveExploration(t *testing.T) {
++	t.Parallel()
++	s, mock := newMockStore(t)
++
++	mock.ExpectExec("UPDATE explorations SET status = 'archived'").
++		WithArgs(int64(10)).
++		WillReturnResult(sqlmock.NewResult(0, 1))
++	mock.ExpectExec("INSERT INTO activity").
++		WithArgs(int64(10)).
++		WillReturnResult(sqlmock.NewResult(1, 1))
++
++	changed, err := s.ArchiveExploration(context.Background(), 10)
++	if err != nil {
++		t.Fatalf("ArchiveExploration: %v", err)
++	}
++	if !changed {
++		t.Error("expected the archive to change the status")
++	}
++	if err := mock.ExpectationsWereMet(); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestArchiveExplorationAlreadyArchived(t *testing.T) {
++	t.Parallel()
++	s, mock := newMockStore(t)
++
++	// An engagement that is not open (already archived, or achieved) is left
++	// alone: the UPDATE matches no row and no activity is recorded.
++	mock.ExpectExec("UPDATE explorations SET status = 'archived'").
++		WithArgs(int64(10)).
++		WillReturnResult(sqlmock.NewResult(0, 0))
++
++	changed, err := s.ArchiveExploration(context.Background(), 10)
++	if err != nil {
++		t.Fatalf("ArchiveExploration: %v", err)
++	}
++	if changed {
++		t.Error("expected no change for a non-open engagement")
++	}
++	if err := mock.ExpectationsWereMet(); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestReopenArchivedExploration(t *testing.T) {
++	t.Parallel()
++	s, mock := newMockStore(t)
++
++	mock.ExpectExec("UPDATE explorations SET status = 'open'").
++		WithArgs(int64(10)).
++		WillReturnResult(sqlmock.NewResult(0, 1))
++	mock.ExpectExec("INSERT INTO activity").
++		WithArgs(int64(10)).
++		WillReturnResult(sqlmock.NewResult(1, 1))
++
++	changed, err := s.ReopenArchivedExploration(context.Background(), 10)
++	if err != nil {
++		t.Fatalf("ReopenArchivedExploration: %v", err)
++	}
++	if !changed {
++		t.Error("expected the reopen to change the status")
++	}
++	if err := mock.ExpectationsWereMet(); err != nil {
++		t.Fatal(err)
++	}
++}
+diff --git a/tools/tool.go b/tools/tool.go
+index c816012..04e874a 100644
+--- a/tools/tool.go
++++ b/tools/tool.go
+@@ -64,6 +64,18 @@ func (r *Registry) Register(t Tool) {
+ 	r.tools = append(r.tools, t)
+ }
+ 
++// Replace swaps the tool registered under t.Name for t, keeping its
++// position; one that is missing is appended.
++func (r *Registry) Replace(t Tool) {
++	for i, existing := range r.tools {
++		if existing.Name == t.Name {
++			r.tools[i] = t
++			return
++		}
++	}
++	r.Register(t)
++}
++
+ // Tools returns all registered tools in registration order.
+ func (r *Registry) Tools() []Tool {
+ 	return r.tools
+diff --git a/tools/wrapup_test.go b/tools/wrapup_test.go
+index 977602e..349098f 100644
+--- a/tools/wrapup_test.go
++++ b/tools/wrapup_test.go
+@@ -487,6 +487,57 @@ func (failingWrapupStore) GetWrapup(context.Context, int64) (*WrapupRows, error)
+ 	return nil, errors.New("db down")
+ }
+ 
++// archivingMockStore records the engagement-status changes a manual
++// wrap-up should mirror.
++type archivingMockStore struct {
++	*wrapupMockStore
++	archived, reopened []int64
++}
++
++func (m *archivingMockStore) ArchiveExploration(_ context.Context, explorationID int64) (bool, error) {
++	m.archived = append(m.archived, explorationID)
++	return true, nil
++}
++
++func (m *archivingMockStore) ReopenArchivedExploration(_ context.Context, explorationID int64) (bool, error) {
++	m.reopened = append(m.reopened, explorationID)
++	return true, nil
++}
++
++func TestManualWrapupArchivesEngagement(t *testing.T) {
++	t.Parallel()
++	m := &archivingMockStore{wrapupMockStore: newWrapupMockStore()}
++	reg := wrapupRegistry(m)
++	ctx := WithSessionID(context.Background(), "sess-a")
++
++	if r := run(t, reg, ctx, "request_wrapup", `{"reason": "operator is done"}`); r.IsError {
++		t.Fatalf("request_wrapup: %s", r.Content)
++	}
++	if len(m.archived) != 1 || m.archived[0] != 1 {
++		t.Errorf("request_wrapup archived %v, want [1]", m.archived)
++	}
++	if len(m.reopened) != 0 {
++		t.Errorf("request_wrapup reopened %v, want none", m.reopened)
++	}
++
++	if r := run(t, reg, ctx, "clear_wrapup", `{}`); r.IsError {
++		t.Fatalf("clear_wrapup: %s", r.Content)
++	}
++	if len(m.reopened) != 1 || m.reopened[0] != 1 {
++		t.Errorf("clear_wrapup reopened %v, want [1]", m.reopened)
++	}
++
++	// A store without archive support still takes the wrap-up signal.
++	plain := newWrapupMockStore()
++	reg = wrapupRegistry(plain)
++	if r := run(t, reg, ctx, "request_wrapup", `{"reason": "no archive support"}`); r.IsError {
++		t.Fatalf("request_wrapup without archive support: %s", r.Content)
++	}
++	if w, _ := CurrentWrapup(ctx, plain, 1); w.Level != WrapupSoft {
++		t.Errorf("wrap-up without archive support = %+v", w)
++	}
++}
++
+ func TestGraphOverviewFailsOpenOnWrapupErrors(t *testing.T) {
+ 	t.Parallel()
+ 	reg := wrapupRegistry(failingWrapupStore{newWrapupMockStore()})
+diff --git a/tools/wrapup_tools.go b/tools/wrapup_tools.go
+index 24f9ac8..7ca09a7 100644
+--- a/tools/wrapup_tools.go
++++ b/tools/wrapup_tools.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"log/slog"
+ )
+ 
+ func RegisterWrapupTools(reg *Registry, store Store, explorationID int64) {
+@@ -29,6 +30,41 @@ func wrapupResult(w *Wrapup, err error) (Result, error) {
+ 	return jsonResult(w)
+ }
+ 
++// engagementStatusStore is the optional store capability that mirrors a
++// manual wrap-up in the engagement status. Stores without it (test fakes)
++// keep taking wrap-up signals without the status change.
++type engagementStatusStore interface {
++	ArchiveExploration(ctx context.Context, explorationID int64) (bool, error)
++	ReopenArchivedExploration(ctx context.Context, explorationID int64) (bool, error)
++}
++
++// archiveAfterWrapup keeps the engagement status in step with a manual
++// wrap-up: request_wrapup archives the engagement, clear_wrapup reopens it.
++// Automatic limit windows never reach here. The change is best-effort: a
++// store that cannot archive still takes the wrap-up signal.
++func archiveAfterWrapup(ctx context.Context, store Store, explorationID int64, archived bool) {
++	es, ok := store.(engagementStatusStore)
++	if !ok {
++		return
++	}
++	var (
++		changed bool
++		err     error
++	)
++	if archived {
++		changed, err = es.ArchiveExploration(ctx, explorationID)
++	} else {
++		changed, err = es.ReopenArchivedExploration(ctx, explorationID)
++	}
++	if err != nil {
++		slog.Warn("updating the engagement status after wrap-up failed", "err", err)
++		return
++	}
++	if changed {
++		slog.Info("engagement status updated after manual wrap-up", "exploration_id", explorationID, "archived", archived)
++	}
++}
++
+ func makeRequestWrapup(store Store, explorationID int64) Tool {
+ 	return Tool{
+ 		Name:     "request_wrapup",
+@@ -36,6 +72,7 @@ func makeRequestWrapup(store Store, explorationID int64) Tool {
+ 		Description: "Ask every agent on this engagement to wrap up, for example when the operator tells you to stop. " +
+ 			"While wrap-up is set, every ARTEX tool result carries a short wrap-up notice and graph_overview shows a wrapup block with the checklist: " +
+ 			"stop starting work, persist facts, findings and coverage, restore target changes or say why not, complete, cancel or release (with a resume note) each intent you hold, log_activity action wrapup, then stop. " +
++			"The engagement is also archived (status archived); clear_wrapup reopens it. " +
+ 			"level soft (default) asks agents to finish; hard also refuses start_intent and add_intent. " +
+ 			fmt.Sprintf("Your request lasts %s unless cleared, and never lowers a wrap-up someone else set; automatic sources do not override it.", AgentWrapupTTL),
+ 		Schema: obj(map[string]any{
+@@ -56,9 +93,13 @@ func makeRequestWrapup(store Store, explorationID int64) Tool {
+ 			if a.Level == WrapupNone {
+ 				return errResult("level must be soft or hard; call clear_wrapup to end a wrap-up"), nil
+ 			}
+-			return wrapupResult(SignalWrapup(ctx, store, explorationID, WrapupSignal{
++			w, err := SignalWrapup(ctx, store, explorationID, WrapupSignal{
+ 				Level: a.Level, Reason: a.Reason, Source: wrapupSource(ctx), Window: WindowManual, ByAgent: true,
+-			}))
++			})
++			if err == nil {
++				archiveAfterWrapup(ctx, store, explorationID, true)
++			}
++			return wrapupResult(w, err)
+ 		},
+ 	}
+ }
+@@ -67,13 +108,17 @@ func makeClearWrapup(store Store, explorationID int64) Tool {
+ 	return Tool{
+ 		Name:     "clear_wrapup",
+ 		Category: CategoryEngagement,
+-		Description: "End a wrap-up an agent requested with request_wrapup, so agents may start work again. Call it only when the operator asks you to. " +
++		Description: "End a wrap-up an agent requested with request_wrapup, so agents may start work again; the engagement's archived status, if any, is reopened with it. Call it only when the operator asks you to. " +
+ 			"Refused while the operator or an automatic source (a usage limit or budget) has the engagement wrapping up; only the operator can clear those.",
+ 		Schema: obj(map[string]any{}),
+ 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
+-			return wrapupResult(SignalWrapup(ctx, store, explorationID, WrapupSignal{
++			w, err := SignalWrapup(ctx, store, explorationID, WrapupSignal{
+ 				Level: WrapupNone, Source: wrapupSource(ctx), Window: WindowManual, ByAgent: true,
+-			}))
++			})
++			if err == nil {
++				archiveAfterWrapup(ctx, store, explorationID, false)
++			}
++			return wrapupResult(w, err)
+ 		},
+ 	}
+ }
+diff --git a/web/src/demo/fixtures/routes.json b/web/src/demo/fixtures/routes.json
+index 2721eb1..71ad770 100644
+--- a/web/src/demo/fixtures/routes.json
++++ b/web/src/demo/fixtures/routes.json
+@@ -2636,7 +2636,7 @@
+   },
+   {
+    "name": "request_wrapup",
+-   "description": "Ask every agent on this engagement to wrap up, for example when the operator tells you to stop. While wrap-up is set, every ARTEX tool result carries a short wrap-up notice and graph_overview shows a wrapup block with the checklist: stop starting work, persist facts, findings and coverage, restore target changes or say why not, complete, cancel or release (with a resume note) each intent you hold, log_activity action wrapup, then stop. level soft (default) asks agents to finish; hard also refuses start_intent and add_intent. Your request lasts 2h0m0s unless cleared, and never lowers a wrap-up someone else set; automatic sources do not override it.",
++   "description": "Ask every agent on this engagement to wrap up, for example when the operator tells you to stop. While wrap-up is set, every ARTEX tool result carries a short wrap-up notice and graph_overview shows a wrapup block with the checklist: stop starting work, persist facts, findings and coverage, restore target changes or say why not, complete, cancel or release (with a resume note) each intent you hold, log_activity action wrapup, then stop. The engagement is also archived (status archived); clear_wrapup reopens it. level soft (default) asks agents to finish; hard also refuses start_intent and add_intent. Your request lasts 2h0m0s unless cleared, and never lowers a wrap-up someone else set; automatic sources do not override it.",
+    "read_only": false,
+    "category": "other",
+    "schema": {
+@@ -2662,7 +2662,7 @@
+   },
+   {
+    "name": "clear_wrapup",
+-   "description": "End a wrap-up an agent requested with request_wrapup, so agents may start work again. Call it only when the operator asks you to. Refused while the operator or an automatic source (a usage limit or budget) has the engagement wrapping up; only the operator can clear those.",
++   "description": "End a wrap-up an agent requested with request_wrapup, so agents may start work again; the engagement's archived status, if any, is reopened with it. Call it only when the operator asks you to. Refused while the operator or an automatic source (a usage limit or budget) has the engagement wrapping up; only the operator can clear those.",
+    "read_only": false,
+    "category": "other",
+    "schema": {
+diff --git a/web/src/lib/status.ts b/web/src/lib/status.ts
+index c2ab2a0..ff48c46 100644
+--- a/web/src/lib/status.ts
++++ b/web/src/lib/status.ts
+@@ -41,6 +41,7 @@ const intent: Record<string, StatusMeta> = {
+ const task: Record<string, StatusMeta> = {
+   open: { label: "Open", tone: "blue" },
+   achieved: { label: "Achieved", tone: "green" },
++  archived: { label: "Archived", tone: "slate" },
+   failed: { label: "Failed", tone: "red" },
+ };
+ 
+-- 
+2.56.1
+
