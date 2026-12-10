@@ -1,7 +1,8 @@
 From 7a72fca9ac8e1ecc2a63ce7a43421da112f79ce4 Mon Sep 17 00:00:00 2001
 From: xaccefy <197862569+xaccefy@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 16:51:51 +0800
-Subject: [PATCH] Per-task node seq: bounded display numbers (1..N per task)
+Subject: [PATCH 1/2] Per-task node seq: bounded display numbers (1..N per
+ task)
 
 Add exploration_nodes.seq (migration 0015 + schema.sql): intent/fact/
 finding/goal/hint nodes get a per-exploration sequence allocated under a

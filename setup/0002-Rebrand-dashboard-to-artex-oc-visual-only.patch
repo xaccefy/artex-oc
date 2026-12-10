@@ -1,0 +1,383 @@
+From 886e4cfed0b8bef72905e46e77b4f0eded469cf3 Mon Sep 17 00:00:00 2001
+From: xaccefy <197862569+xaccefy@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 17:17:18 +0800
+Subject: [PATCH 2/2] Rebrand dashboard to artex-oc (visual only)
+
+Rename visible branding ARTEX-CC -> artex-oc (title, sidebar/auth/header
+wordmarks, document titles), warm orange #ff5c39 identity (logo mark,
+favicon gradients, primary/ring accents, stone dark theme). Layout and
+backend unchanged; upstream source link kept in Settings.
+---
+ web/index.html                                |  8 +++----
+ web/public/favicon.svg                        | 20 ++++++++---------
+ web/src/components/AuthShell.tsx              | 10 ++++-----
+ web/src/components/BrandMark.tsx              | 22 +++++++++----------
+ web/src/components/Sidebar.tsx                |  2 +-
+ web/src/components/layout/Header.tsx          |  2 +-
+ .../hooks/__tests__/useDocumentTitle.test.tsx | 22 +++++++++----------
+ web/src/hooks/useDocumentTitle.ts             |  6 ++---
+ web/src/index.css                             | 18 +++++++--------
+ web/src/pages/Login.tsx                       |  2 +-
+ web/src/pages/Settings.tsx                    |  2 +-
+ web/src/pages/Setup.tsx                       |  2 +-
+ 12 files changed, 58 insertions(+), 58 deletions(-)
+
+diff --git a/web/index.html b/web/index.html
+index dec2f7b..1d5640a 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -5,11 +5,11 @@
+     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+-    <meta name="theme-color" content="#0f172a" />
+-    <meta name="description" content="ARTEX-CC pentest dashboard" />
+-    <title>ARTEX-CC</title>
++    <meta name="theme-color" content="#171210" />
++    <meta name="description" content="artex-oc pentest dashboard" />
++    <title>artex-oc</title>
+   </head>
+-  <body class="bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100">
++  <body class="bg-white text-stone-900 dark:bg-stone-900 dark:text-stone-100">
+     <div id="root"></div>
+     <script type="module" src="/src/main.tsx"></script>
+   </body>
+diff --git a/web/public/favicon.svg b/web/public/favicon.svg
+index 078315d..6c817f1 100644
+--- a/web/public/favicon.svg
++++ b/web/public/favicon.svg
+@@ -1,22 +1,22 @@
+ <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+   <defs>
+     <linearGradient id="artex-bg" x1="0" y1="0" x2="1" y2="1">
+-      <stop offset="0" stop-color="#0f172a"/>
+-      <stop offset="1" stop-color="#020617"/>
++      <stop offset="0" stop-color="#2a1608"/>
++      <stop offset="1" stop-color="#140b04"/>
+     </linearGradient>
+     <linearGradient id="artex-edge" x1="0" y1="0" x2="0" y2="1">
+-      <stop offset="0" stop-color="#38bdf8"/>
+-      <stop offset="1" stop-color="#22d3ee"/>
++      <stop offset="0" stop-color="#fb923c"/>
++      <stop offset="1" stop-color="#ff5c39"/>
+     </linearGradient>
+   </defs>
+   <rect width="64" height="64" rx="14" fill="url(#artex-bg)"/>
+   <g fill="none" stroke="url(#artex-edge)" stroke-width="4" stroke-linecap="round">
+     <path d="M32 15 14.5 50M32 15 49.5 50M21.5 36h21"/>
+   </g>
+-  <circle cx="32" cy="15" r="8.5" fill="none" stroke="#38bdf8" stroke-width="2" opacity=".45"/>
+-  <circle cx="32" cy="15" r="5" fill="#e0f2fe"/>
+-  <circle cx="21.5" cy="36" r="4" fill="#38bdf8"/>
+-  <circle cx="42.5" cy="36" r="4" fill="#38bdf8"/>
+-  <circle cx="14.5" cy="50" r="4.5" fill="#22d3ee"/>
+-  <circle cx="49.5" cy="50" r="4.5" fill="#22d3ee"/>
++  <circle cx="32" cy="15" r="8.5" fill="none" stroke="#fb923c" stroke-width="2" opacity=".45"/>
++  <circle cx="32" cy="15" r="5" fill="#ffedd5"/>
++  <circle cx="21.5" cy="36" r="4" fill="#fb923c"/>
++  <circle cx="42.5" cy="36" r="4" fill="#fb923c"/>
++  <circle cx="14.5" cy="50" r="4.5" fill="#ff5c39"/>
++  <circle cx="49.5" cy="50" r="4.5" fill="#ff5c39"/>
+ </svg>
+diff --git a/web/src/components/AuthShell.tsx b/web/src/components/AuthShell.tsx
+index 6697ee3..7af93b6 100644
+--- a/web/src/components/AuthShell.tsx
++++ b/web/src/components/AuthShell.tsx
+@@ -10,15 +10,15 @@ interface AuthShellProps {
+ export function AuthShell({ title, description, children }: AuthShellProps) {
+   return (
+     <div className="flex h-dvh">
+-      <div className="hidden flex-col items-center justify-center bg-slate-950 p-12 text-center lg:flex lg:w-1/3">
++      <div className="hidden flex-col items-center justify-center bg-stone-950 p-12 text-center lg:flex lg:w-1/3">
+         <div className="relative flex items-center justify-center">
+-          <div className="absolute size-80 rounded-full border border-sky-400/10" />
+-          <div className="absolute size-60 rounded-full border border-sky-400/15" />
+-          <div className="absolute size-40 rounded-full border border-sky-400/20" />
++          <div className="absolute size-80 rounded-full border border-orange-400/10" />
++          <div className="absolute size-60 rounded-full border border-orange-400/15" />
++          <div className="absolute size-40 rounded-full border border-orange-400/25" />
+           <BrandMark className="relative size-24" />
+         </div>
+         <p className="relative mt-24 text-2xl font-bold tracking-tight text-slate-50">
+-          ARTEX<span className="text-sky-400">-CC</span>
++          artex<span className="text-orange-400">-oc</span>
+         </p>
+       </div>
+       <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
+diff --git a/web/src/components/BrandMark.tsx b/web/src/components/BrandMark.tsx
+index 5b71310..e99e971 100644
+--- a/web/src/components/BrandMark.tsx
++++ b/web/src/components/BrandMark.tsx
+@@ -5,15 +5,15 @@ export function BrandMark({ className }: { className?: string }) {
+   const bg = `${id}-bg`
+   const edge = `${id}-edge`
+   return (
+-    <svg viewBox="0 0 64 64" className={className} role="img" aria-label="ARTEX-CC">
++    <svg viewBox="0 0 64 64" className={className} role="img" aria-label="artex-oc">
+       <defs>
+         <linearGradient id={bg} x1="0" y1="0" x2="1" y2="1">
+-          <stop offset="0" stopColor="#0f172a" />
+-          <stop offset="1" stopColor="#020617" />
++          <stop offset="0" stopColor="#2a1608" />
++          <stop offset="1" stopColor="#140b04" />
+         </linearGradient>
+         <linearGradient id={edge} x1="0" y1="0" x2="0" y2="1">
+-          <stop offset="0" stopColor="#38bdf8" />
+-          <stop offset="1" stopColor="#22d3ee" />
++          <stop offset="0" stopColor="#fb923c" />
++          <stop offset="1" stopColor="#ff5c39" />
+         </linearGradient>
+       </defs>
+       <rect width="64" height="64" rx="14" fill={`url(#${bg})`} />
+@@ -24,12 +24,12 @@ export function BrandMark({ className }: { className?: string }) {
+         strokeWidth="4"
+         strokeLinecap="round"
+       />
+-      <circle cx="32" cy="15" r="8.5" fill="none" stroke="#38bdf8" strokeWidth="2" opacity=".45" />
+-      <circle cx="32" cy="15" r="5" fill="#e0f2fe" />
+-      <circle cx="21.5" cy="36" r="4" fill="#38bdf8" />
+-      <circle cx="42.5" cy="36" r="4" fill="#38bdf8" />
+-      <circle cx="14.5" cy="50" r="4.5" fill="#22d3ee" />
+-      <circle cx="49.5" cy="50" r="4.5" fill="#22d3ee" />
++      <circle cx="32" cy="15" r="8.5" fill="none" stroke="#fb923c" strokeWidth="2" opacity=".45" />
++      <circle cx="32" cy="15" r="5" fill="#ffedd5" />
++      <circle cx="21.5" cy="36" r="4" fill="#fb923c" />
++      <circle cx="42.5" cy="36" r="4" fill="#fb923c" />
++      <circle cx="14.5" cy="50" r="4.5" fill="#ff5c39" />
++      <circle cx="49.5" cy="50" r="4.5" fill="#ff5c39" />
+     </svg>
+   )
+ }
+diff --git a/web/src/components/Sidebar.tsx b/web/src/components/Sidebar.tsx
+index 6975c37..c5cfecd 100644
+--- a/web/src/components/Sidebar.tsx
++++ b/web/src/components/Sidebar.tsx
+@@ -89,7 +89,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
+       <div className={cn('flex items-center gap-2 px-3 py-4', !collapsed && 'md:px-5')}>
+         <BrandMark className="size-7 shrink-0" />
+         <span className={cn(showBlock, 'text-lg font-bold tracking-tight')}>
+-          ARTEX<span className="text-sky-600 dark:text-sky-400">-CC</span>
++          artex<span className="text-orange-500 dark:text-orange-400">-oc</span>
+         </span>
+       </div>
+       <nav className={cn('flex-1 space-y-2 overflow-y-auto px-2 py-2', !collapsed && 'md:px-3')}>
+diff --git a/web/src/components/layout/Header.tsx b/web/src/components/layout/Header.tsx
+index 6548bb4..64e17a7 100644
+--- a/web/src/components/layout/Header.tsx
++++ b/web/src/components/layout/Header.tsx
+@@ -44,7 +44,7 @@ export function Header({ onToggleSidebar, onOpenPalette }: HeaderProps) {
+         >
+           <ThemeIcon className="size-4" />
+         </Button>
+-        <span className="text-xs text-muted-foreground">ARTEX-CC</span>
++        <span className="text-xs text-orange-500 dark:text-orange-400 font-semibold">artex-oc</span>
+       </div>
+     </header>
+   )
+diff --git a/web/src/hooks/__tests__/useDocumentTitle.test.tsx b/web/src/hooks/__tests__/useDocumentTitle.test.tsx
+index 2560b07..43ac55b 100644
+--- a/web/src/hooks/__tests__/useDocumentTitle.test.tsx
++++ b/web/src/hooks/__tests__/useDocumentTitle.test.tsx
+@@ -36,39 +36,39 @@ describe('useDocumentTitle', () => {
+     vi.restoreAllMocks()
+   })
+ 
+-  it('sets title to "Dashboard . ARTEX-CC" for root path', () => {
++  it('sets title to "Dashboard . artex-oc" for root path', () => {
+     renderHook(() => useDocumentTitle())
+-    expect(document.title).toBe('Dashboard · ARTEX-CC')
++    expect(document.title).toBe('Dashboard · artex-oc')
+   })
+ 
+   it('sets title based on pathname', () => {
+     mockPathname = '/findings'
+     renderHook(() => useDocumentTitle())
+-    expect(document.title).toBe('Findings · ARTEX-CC')
++    expect(document.title).toBe('Findings · artex-oc')
+   })
+ 
+-  it('falls back to "ARTEX-CC" for unknown paths', () => {
++  it('falls back to "artex-oc" for unknown paths', () => {
+     mockPathname = '/unknown'
+     renderHook(() => useDocumentTitle())
+-    expect(document.title).toBe('ARTEX-CC')
++    expect(document.title).toBe('artex-oc')
+   })
+ 
+   it('includes findings count when > 0', () => {
+     mockQueryData = { engagement: { findings_total: 5 } }
+     renderHook(() => useDocumentTitle())
+-    expect(document.title).toBe('(5) Dashboard · ARTEX-CC')
++    expect(document.title).toBe('(5) Dashboard · artex-oc')
+   })
+ 
+   it('updates title when engagement data changes via cache subscription', () => {
+     mockQueryData = { engagement: { findings_total: 0 } }
+     renderHook(() => useDocumentTitle())
+-    expect(document.title).toBe('Dashboard · ARTEX-CC')
++    expect(document.title).toBe('Dashboard · artex-oc')
+ 
+     mockQueryData = { engagement: { findings_total: 3 } }
+     for (const cb of cacheSubscribers) {
+       cb({ query: { queryKey: ['engagement'] }, type: 'updated' })
+     }
+-    expect(document.title).toBe('(3) Dashboard · ARTEX-CC')
++    expect(document.title).toBe('(3) Dashboard · artex-oc')
+   })
+ 
+   it('ignores non-engagement cache updates', () => {
+@@ -78,13 +78,13 @@ describe('useDocumentTitle', () => {
+     for (const cb of cacheSubscribers) {
+       cb({ query: { queryKey: ['findings'] }, type: 'updated' })
+     }
+-    expect(document.title).toBe('Dashboard · ARTEX-CC')
++    expect(document.title).toBe('Dashboard · artex-oc')
+   })
+ 
+   it('handles null engagement data', () => {
+     mockQueryData = {}
+     renderHook(() => useDocumentTitle())
+-    expect(document.title).toBe('Dashboard · ARTEX-CC')
++    expect(document.title).toBe('Dashboard · artex-oc')
+   })
+ 
+   it('sets correct titles for all known pages', () => {
+@@ -115,7 +115,7 @@ describe('useDocumentTitle', () => {
+     for (const [path, title] of Object.entries(pages)) {
+       mockPathname = path
+       renderHook(() => useDocumentTitle())
+-      expect(document.title).toBe(`${title} · ARTEX-CC`)
++      expect(document.title).toBe(`${title} · artex-oc`)
+     }
+   })
+ })
+diff --git a/web/src/hooks/useDocumentTitle.ts b/web/src/hooks/useDocumentTitle.ts
+index 669cafb..cfd02bb 100644
+--- a/web/src/hooks/useDocumentTitle.ts
++++ b/web/src/hooks/useDocumentTitle.ts
+@@ -30,13 +30,13 @@ const PAGE_TITLES: Record<string, string> = {
+ function setTitle(pathname: string, findingsCount: number) {
+   const pageTitle = PAGE_TITLES[pathname]
+   if (!pageTitle) {
+-    document.title = findingsCount > 0 ? `(${findingsCount}) ARTEX-CC` : 'ARTEX-CC'
++    document.title = findingsCount > 0 ? `(${findingsCount}) artex-oc` : 'artex-oc'
+     return
+   }
+   document.title =
+     findingsCount > 0
+-      ? `(${findingsCount}) ${pageTitle} · ARTEX-CC`
+-      : `${pageTitle} · ARTEX-CC`
++      ? `(${findingsCount}) ${pageTitle} · artex-oc`
++      : `${pageTitle} · artex-oc`
+ }
+ 
+ export function useDocumentTitle() {
+diff --git a/web/src/index.css b/web/src/index.css
+index 78de97b..758e763 100644
+--- a/web/src/index.css
++++ b/web/src/index.css
+@@ -58,7 +58,7 @@
+   --card-foreground: oklch(0.145 0 0);
+   --popover: oklch(1 0 0);
+   --popover-foreground: oklch(0.145 0 0);
+-  --primary: oklch(0.205 0 0);
++  --primary: oklch(0.62 0.21 38);
+   --primary-foreground: oklch(0.985 0 0);
+   --secondary: oklch(0.97 0 0);
+   --secondary-foreground: oklch(0.205 0 0);
+@@ -70,15 +70,15 @@
+   --destructive-foreground: oklch(0.985 0 0);
+   --border: oklch(0.922 0 0);
+   --input: oklch(0.922 0 0);
+-  --ring: oklch(0.708 0 0);
+-  --chart-1: oklch(0.87 0 0);
++  --ring: oklch(0.65 0.19 40);
++  --chart-1: oklch(0.72 0.16 42);
+   --chart-2: oklch(0.556 0 0);
+   --chart-3: oklch(0.439 0 0);
+   --chart-4: oklch(0.371 0 0);
+   --chart-5: oklch(0.269 0 0);
+   --sidebar: oklch(0.985 0 0);
+   --sidebar-foreground: oklch(0.145 0 0);
+-  --sidebar-primary: oklch(0.205 0 0);
++  --sidebar-primary: oklch(0.62 0.21 38);
+   --sidebar-primary-foreground: oklch(0.985 0 0);
+   --sidebar-accent: oklch(0.97 0 0);
+   --sidebar-accent-foreground: oklch(0.205 0 0);
+@@ -91,13 +91,13 @@
+ 
+ .dark {
+   color-scheme: dark;
+-  --background: oklch(0.145 0 0);
++  --background: oklch(0.16 0.012 45);
+   --foreground: oklch(0.985 0 0);
+   --card: oklch(0.205 0 0);
+   --card-foreground: oklch(0.985 0 0);
+   --popover: oklch(0.205 0 0);
+   --popover-foreground: oklch(0.985 0 0);
+-  --primary: oklch(0.922 0 0);
++  --primary: oklch(0.68 0.19 42);
+   --primary-foreground: oklch(0.205 0 0);
+   --secondary: oklch(0.269 0 0);
+   --secondary-foreground: oklch(0.985 0 0);
+@@ -109,15 +109,15 @@
+   --destructive-foreground: oklch(0.985 0 0);
+   --border: oklch(1 0 0 / 10%);
+   --input: oklch(1 0 0 / 15%);
+-  --ring: oklch(0.556 0 0);
+-  --chart-1: oklch(0.87 0 0);
++  --ring: oklch(0.65 0.19 42);
++  --chart-1: oklch(0.72 0.16 42);
+   --chart-2: oklch(0.556 0 0);
+   --chart-3: oklch(0.439 0 0);
+   --chart-4: oklch(0.371 0 0);
+   --chart-5: oklch(0.269 0 0);
+   --sidebar: oklch(0.205 0 0);
+   --sidebar-foreground: oklch(0.985 0 0);
+-  --sidebar-primary: oklch(0.488 0.243 264.376);
++  --sidebar-primary: oklch(0.68 0.19 42);
+   --sidebar-primary-foreground: oklch(0.985 0 0);
+   --sidebar-accent: oklch(0.269 0 0);
+   --sidebar-accent-foreground: oklch(0.985 0 0);
+diff --git a/web/src/pages/Login.tsx b/web/src/pages/Login.tsx
+index 024d4ff..e76cf7e 100644
+--- a/web/src/pages/Login.tsx
++++ b/web/src/pages/Login.tsx
+@@ -48,7 +48,7 @@ export default function Login() {
+   }
+ 
+   return (
+-    <AuthShell title="Sign in" description="Enter your password to continue to ARTEX-CC.">
++    <AuthShell title="Sign in" description="Enter your password to continue to artex-oc.">
+       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+         <div className="space-y-1.5">
+           <Label htmlFor="password">Password</Label>
+diff --git a/web/src/pages/Settings.tsx b/web/src/pages/Settings.tsx
+index 8ab4539..0017339 100644
+--- a/web/src/pages/Settings.tsx
++++ b/web/src/pages/Settings.tsx
+@@ -317,7 +317,7 @@ function AboutTab() {
+     <div className="space-y-4 md:space-y-6">
+       <Card>
+         <CardHeader>
+-          <CardTitle>ARTEX-CC</CardTitle>
++          <CardTitle>artex-oc</CardTitle>
+           <CardDescription>Autonomous penetration testing platform powered by Claude Code.</CardDescription>
+         </CardHeader>
+         <CardContent className="space-y-3">
+diff --git a/web/src/pages/Setup.tsx b/web/src/pages/Setup.tsx
+index 13f0db4..9a8f113 100644
+--- a/web/src/pages/Setup.tsx
++++ b/web/src/pages/Setup.tsx
+@@ -66,7 +66,7 @@ export default function Setup() {
+   }
+ 
+   return (
+-    <AuthShell title="Set a password" description="Choose a password to protect this ARTEX-CC instance.">
++    <AuthShell title="Set a password" description="Choose a password to protect this artex-oc instance.">
+       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+         <div className="space-y-1.5">
+           <Label htmlFor="setup-token">Setup token</Label>
+-- 
+2.56.1
+
