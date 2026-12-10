@@ -1,0 +1,633 @@
+From 7a72fca9ac8e1ecc2a63ce7a43421da112f79ce4 Mon Sep 17 00:00:00 2001
+From: xaccefy <197862569+xaccefy@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 16:51:51 +0800
+Subject: [PATCH] Per-task node seq: bounded display numbers (1..N per task)
+
+Add exploration_nodes.seq (migration 0015 + schema.sql): intent/fact/
+finding/goal/hint nodes get a per-exploration sequence allocated under a
+per-task advisory lock (safe under concurrent workers), backfilled by
+creation order. Global BIGSERIAL id remains the PK/FK everywhere.
+
+Exposed as Node.seq / IntentRef.seq / graph_overview seq / existing_seq;
+web UI badges and tooltips show #seq ?? #id. Mock tests updated for the
+allocation queries and wider nodeSelectCols.
+
+Verified: full go test ./... green against Postgres, Docker rebuild +
+migration on live DB (task 2 backfilled 1..80), new task starts at seq=1.
+---
+ store/exploration.go                      | 77 ++++++++++++++++++-----
+ store/exploration_db_test.go              | 33 +++++++---
+ store/export.go                           | 10 ++-
+ store/export_db_test.go                   |  1 +
+ store/findings.go                         | 10 ++-
+ store/findings_db_test.go                 |  6 +-
+ store/migrations/0015_per_task_seq.sql    | 18 ++++++
+ store/schema.sql                          |  5 ++
+ tools/deps.go                             | 12 ++--
+ web/src/components/graph/DetailDrawer.tsx | 10 +--
+ web/src/components/graph/FactNode.tsx     |  4 +-
+ web/src/components/graph/FindingNode.tsx  |  4 +-
+ web/src/components/graph/GoalNode.tsx     |  2 +-
+ web/src/components/graph/HintNode.tsx     |  4 +-
+ web/src/components/graph/IntentNode.tsx   |  4 +-
+ web/src/lib/types.ts                      |  2 +
+ 16 files changed, 150 insertions(+), 52 deletions(-)
+ create mode 100644 store/migrations/0015_per_task_seq.sql
+
+diff --git a/store/exploration.go b/store/exploration.go
+index 9bbd6df..49a9592 100644
+--- a/store/exploration.go
++++ b/store/exploration.go
+@@ -15,6 +15,7 @@ import (
+ 
+ type Node struct {
+ 	ID            int64           `json:"id"`
++	Seq           sql.NullInt64   `json:"seq,omitempty"`
+ 	Kind          string          `json:"kind"`
+ 	Payload       json.RawMessage `json:"payload"`
+ 	Priority      int             `json:"priority"`
+@@ -67,8 +68,13 @@ func nodeToTools(n Node) tools.Node {
+ 	if len(n.Payload) > 0 {
+ 		_ = json.Unmarshal(n.Payload, &payload)
+ 	}
++	node := tools.Node{ID: n.ID}
++	if n.Seq.Valid {
++		node.Seq = n.Seq.Int64
++	}
+ 	return tools.Node{
+ 		ID:      n.ID,
++		Seq:     node.Seq,
+ 		Kind:    n.Kind,
+ 		State:   n.State,
+ 		Payload: payload,
+@@ -128,13 +134,41 @@ func (s *Store) AddFact(ctx context.Context, explorationID, intentID int64, payl
+ 	return id, tx.Commit()
+ }
+ 
++// seqKinds are the node kinds that carry a per-task display sequence.
++var seqKinds = map[string]bool{
++	KindIntent: true, KindFact: true, KindFinding: true, KindGoal: true, KindHint: true,
++}
++
++// nextSeq allocates the next per-task seq for explorationID. Caller must hold
++// a transaction; the per-exploration advisory lock (tx-scoped) serializes
++// concurrent allocators so MAX+1 is safe.
++func nextSeq(ctx context.Context, tx *sql.Tx, explorationID int64, kind string) (sql.NullInt64, error) {
++	if !seqKinds[kind] {
++		return sql.NullInt64{}, nil
++	}
++	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, explorationID); err != nil {
++		return sql.NullInt64{}, err
++	}
++	var seq int64
++	if err := tx.QueryRowContext(ctx,
++		`SELECT COALESCE(MAX(seq), 0) + 1 FROM exploration_nodes WHERE exploration_id = $1`,
++		explorationID).Scan(&seq); err != nil {
++		return sql.NullInt64{}, err
++	}
++	return sql.NullInt64{Int64: seq, Valid: true}, nil
++}
++
+ func addNodeTx(ctx context.Context, tx *sql.Tx, explorationID int64, kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+ 	raw, _ := json.Marshal(payload)
++	seq, err := nextSeq(ctx, tx, explorationID, kind)
++	if err != nil {
++		return 0, err
++	}
+ 	var id int64
+ 	if err := tx.QueryRowContext(ctx,
+-		`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+-		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+-		explorationID, kind, string(raw), priority, state, origin,
++		`INSERT INTO exploration_nodes(exploration_id, kind, seq, payload, priority, state, origin)
++		 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
++		explorationID, kind, seq, string(raw), priority, state, origin,
+ 	).Scan(&id); err != nil {
+ 		return 0, err
+ 	}
+@@ -439,7 +473,7 @@ func (s *Store) ProveGoal(ctx context.Context, goalID, evidenceID int64) error {
+ 	return tx.Commit()
+ }
+ 
+-const nodeSelectCols = `n.id, n.kind, n.payload, n.priority, n.state,
++const nodeSelectCols = `n.id, n.seq, n.kind, n.payload, n.priority, n.state,
+ 	COALESCE(n.origin, ''), COALESCE(n.owner, ''),
+ 	COALESCE(n.blocked_reason, ''), COALESCE(n.delete_reason, ''),
+ 	COALESCE((SELECT json_agg(asset_id) FROM exploration_anchors WHERE node_id = n.id), '[]'::json),
+@@ -483,7 +517,7 @@ func scanNodes(rows *sql.Rows) ([]Node, error) {
+ 		var n Node
+ 		var anchorsJSON string
+ 		if err := rows.Scan(
+-			&n.ID, &n.Kind, &n.Payload, &n.Priority, &n.State,
++			&n.ID, &n.Seq, &n.Kind, &n.Payload, &n.Priority, &n.State,
+ 			&n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason,
+ 			&anchorsJSON, &n.CreatedAt, &n.UpdatedAt, &n.ClaimExpires,
+ 		); err != nil {
+@@ -567,6 +601,9 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
+ 			_ = json.Unmarshal(n.Payload, &payload)
+ 		}
+ 		m := map[string]any{"id": n.ID, "state": n.State}
++		if n.Seq.Valid {
++			m["seq"] = n.Seq.Int64
++		}
+ 		for k, v := range payload {
+ 			m[k] = v
+ 		}
+@@ -721,7 +758,7 @@ func (s *Store) NodeDetail(ctx context.Context, nodeID int64) (*tools.Node, erro
+ 	var n Node
+ 	var anchorsJSON string
+ 	err := row.Scan(
+-		&n.ID, &n.Kind, &n.Payload, &n.Priority, &n.State,
++		&n.ID, &n.Seq, &n.Kind, &n.Payload, &n.Priority, &n.State,
+ 		&n.Origin, &n.Owner, &n.BlockedReason, &n.DeleteReason,
+ 		&anchorsJSON, &n.CreatedAt, &n.UpdatedAt, &n.ClaimExpires,
+ 	)
+@@ -949,11 +986,15 @@ func (s *Store) AddGoals(ctx context.Context, explorationID int64, goals []tools
+ 			payload["vulnclass"] = g.VulnClass
+ 		}
+ 		raw, _ := json.Marshal(payload)
++		seq, err := nextSeq(ctx, tx, explorationID, KindGoal)
++		if err != nil {
++			return nil, err
++		}
+ 		var id int64
+ 		if err := tx.QueryRowContext(ctx,
+-			`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+-			 VALUES ($1, $2, $3, 0, 'open', 'system') RETURNING id`,
+-			explorationID, KindGoal, string(raw)).Scan(&id); err != nil {
++			`INSERT INTO exploration_nodes(exploration_id, kind, seq, payload, priority, state, origin)
++			 VALUES ($1, $2, $3, $4, 0, 'open', 'system') RETURNING id`,
++			explorationID, KindGoal, seq, string(raw)).Scan(&id); err != nil {
+ 			return nil, err
+ 		}
+ 		if origin > 0 {
+@@ -992,7 +1033,7 @@ func (s *Store) AddIntents(ctx context.Context, explorationID int64, intents []t
+ 	}
+ 
+ 	rows, err := tx.QueryContext(ctx,
+-		`SELECT n.id, COALESCE(n.payload->>'summary', ''), n.priority, n.state,
++		`SELECT n.id, COALESCE(n.seq, 0), COALESCE(n.payload->>'summary', ''), n.priority, n.state,
+ 			n.state = 'open' OR n.claim_expires_at IS NULL OR n.claim_expires_at <= now(),
+ 			COALESCE((SELECT json_agg(asset_id) FROM exploration_anchors WHERE node_id = n.id), '[]'::json)
+ 		 FROM exploration_nodes n
+@@ -1012,7 +1053,7 @@ func (s *Store) AddIntents(ctx context.Context, explorationID int64, intents []t
+ 	for rows.Next() {
+ 		var e existingIntent
+ 		var anchorsJSON string
+-		if err := rows.Scan(&e.ref.ID, &e.ref.Summary, &e.ref.Priority, &e.state, &e.claimable, &anchorsJSON); err != nil {
++		if err := rows.Scan(&e.ref.ID, &e.ref.Seq, &e.ref.Summary, &e.ref.Priority, &e.state, &e.claimable, &anchorsJSON); err != nil {
+ 			rows.Close()
+ 			return nil, err
+ 		}
+@@ -1072,7 +1113,7 @@ items:
+ 		}
+ 		key := tools.IntentKey(it.Summary, it.AssetIDs)
+ 		if e, dup := seen[key]; dup {
+-			res.Skipped = append(res.Skipped, tools.SkippedIntent{Index: i, Summary: it.Summary, ExistingID: e.ref.ID, State: e.state})
++			res.Skipped = append(res.Skipped, tools.SkippedIntent{Index: i, Summary: it.Summary, ExistingID: e.ref.ID, ExistingSeq: e.ref.Seq, State: e.state})
+ 			matched[e.ref.ID] = true
+ 			continue
+ 		}
+@@ -1081,11 +1122,15 @@ items:
+ 			payload["asset_ids"] = it.AssetIDs
+ 		}
+ 		raw, _ := json.Marshal(payload)
++		seq, err := nextSeq(ctx, tx, explorationID, KindIntent)
++		if err != nil {
++			return nil, err
++		}
+ 		var id int64
+ 		if err := tx.QueryRowContext(ctx,
+-			`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+-			 VALUES ($1, $2, $3, $4, 'open', 'planner') RETURNING id`,
+-			explorationID, KindIntent, string(raw), it.Priority).Scan(&id); err != nil {
++			`INSERT INTO exploration_nodes(exploration_id, kind, seq, payload, priority, state, origin)
++			 VALUES ($1, $2, $3, $4, $5, 'open', 'planner') RETURNING id`,
++			explorationID, KindIntent, seq, string(raw), it.Priority).Scan(&id); err != nil {
+ 			return nil, err
+ 		}
+ 		for _, a := range it.AssetIDs {
+@@ -1108,7 +1153,7 @@ items:
+ 				return nil, err
+ 			}
+ 		}
+-		seen[key] = existingIntent{ref: tools.IntentRef{ID: id, Summary: it.Summary, Priority: it.Priority}, state: "open"}
++		seen[key] = existingIntent{ref: tools.IntentRef{ID: id, Seq: seq.Int64, Summary: it.Summary, Priority: it.Priority}, state: "open"}
+ 		res.IDs[i] = id
+ 	}
+ 
+diff --git a/store/exploration_db_test.go b/store/exploration_db_test.go
+index f4085c7..a1362ea 100644
+--- a/store/exploration_db_test.go
++++ b/store/exploration_db_test.go
+@@ -14,12 +14,23 @@ import (
+ 
+ func nodeRows() *sqlmock.Rows {
+ 	return sqlmock.NewRows([]string{
+-		"id", "kind", "payload", "priority", "state",
++		"id", "seq", "kind", "payload", "priority", "state",
+ 		"origin", "owner", "blocked_reason", "delete_reason",
+ 		"anchors_json", "created_at", "updated_at", "claim_expires_at",
+ 	})
+ }
+ 
++// expectSeqAlloc registers the advisory-lock + MAX(seq) expectations nextSeq
++// runs before every seq-bearing insert.
++func expectSeqAlloc(mock sqlmock.Sqlmock, explorationID int64, next int64) {
++	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).
++		WithArgs(explorationID).
++		WillReturnResult(sqlmock.NewResult(0, 1))
++	mock.ExpectQuery(`SELECT COALESCE\(MAX\(seq\), 0\) \+ 1 FROM exploration_nodes`).
++		WithArgs(explorationID).
++		WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(next))
++}
++
+ func TestCreateExploration(t *testing.T) {
+ 	t.Parallel()
+ 	s, mock := newRegexpMockStore(t)
+@@ -45,8 +56,9 @@ func TestAddNode_NoAnchors(t *testing.T) {
+ 	ctx := context.Background()
+ 
+ 	mock.ExpectBegin()
++	expectSeqAlloc(mock, 1, 1)
+ 	mock.ExpectQuery(`INSERT INTO exploration_nodes`).
+-		WithArgs(int64(1), "intent", `{"text":"hello"}`, 5, "open", "planner").
++		WithArgs(int64(1), "intent", int64(1), `{"text":"hello"}`, 5, "open", "planner").
+ 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
+ 	mock.ExpectCommit()
+ 
+@@ -68,8 +80,9 @@ func TestAddNode_WithAnchors(t *testing.T) {
+ 	ctx := context.Background()
+ 
+ 	mock.ExpectBegin()
++	expectSeqAlloc(mock, 1, 1)
+ 	mock.ExpectQuery(`INSERT INTO exploration_nodes`).
+-		WithArgs(int64(1), "fact", `{"text":"found"}`, 3, "confirmed", "worker").
++		WithArgs(int64(1), "fact", int64(1), `{"text":"found"}`, 3, "confirmed", "worker").
+ 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(20)))
+ 	mock.ExpectExec(`INSERT INTO exploration_anchors`).
+ 		WithArgs(int64(20), int64(100)).
+@@ -234,8 +247,8 @@ func TestMockListNodes_NoFilter(t *testing.T) {
+ 	now := time.Now()
+ 
+ 	rows := nodeRows().
+-		AddRow(int64(1), "goal", []byte(`{"text":"find xss"}`), 5, "open", "system", "", "", "", "[]", now, now, nil).
+-		AddRow(int64(2), "intent", []byte(`{"summary":"test login"}`), 3, "open", "planner", "", "", "", "[10]", now, now, nil)
++		AddRow(int64(1), int64(1), "goal", []byte(`{"text":"find xss"}`), 5, "open", "system", "", "", "", "[]", now, now, nil).
++		AddRow(int64(2), int64(2), "intent", []byte(`{"summary":"test login"}`), 3, "open", "planner", "", "", "", "[10]", now, now, nil)
+ 
+ 	mock.ExpectQuery(`SELECT .+ FROM exploration_nodes`).
+ 		WithArgs(int64(1)).
+@@ -266,7 +279,7 @@ func TestMockListNodes_WithKindAndLimit(t *testing.T) {
+ 	now := time.Now()
+ 
+ 	rows := nodeRows().
+-		AddRow(int64(2), "intent", []byte(`{}`), 5, "open", "planner", "", "", "", "[]", now, now, nil)
++		AddRow(int64(2), int64(2), "intent", []byte(`{}`), 5, "open", "planner", "", "", "", "[]", now, now, nil)
+ 
+ 	mock.ExpectQuery(`SELECT .+ FROM exploration_nodes`).
+ 		WithArgs(int64(1), "intent", 10).
+@@ -331,7 +344,7 @@ func TestMockNodeDetail_Found(t *testing.T) {
+ 	mock.ExpectQuery(`SELECT .+ FROM exploration_nodes n WHERE n.id`).
+ 		WithArgs(int64(5)).
+ 		WillReturnRows(nodeRows().
+-			AddRow(int64(5), "fact", []byte(`{"text":"found vuln"}`), 3, "confirmed", "worker", "", "", "", "[]", now, now, nil))
++			AddRow(int64(5), int64(5), "fact", []byte(`{"text":"found vuln"}`), 3, "confirmed", "worker", "", "", "", "[]", now, now, nil))
+ 
+ 	node, err := s.NodeDetail(ctx, 5)
+ 	if err != nil {
+@@ -377,8 +390,8 @@ func TestMockFrontier(t *testing.T) {
+ 	now := time.Now()
+ 
+ 	rows := nodeRows().
+-		AddRow(int64(3), "intent", []byte(`{"summary":"high prio"}`), 10, "open", "planner", "", "", "", "[]", now, now, nil).
+-		AddRow(int64(4), "intent", []byte(`{"summary":"low prio"}`), 1, "open", "planner", "", "", "", "[]", now, now, nil)
++		AddRow(int64(3), int64(3), "intent", []byte(`{"summary":"high prio"}`), 10, "open", "planner", "", "", "", "[]", now, now, nil).
++		AddRow(int64(4), int64(4), "intent", []byte(`{"summary":"low prio"}`), 1, "open", "planner", "", "", "", "[]", now, now, nil)
+ 
+ 	mock.ExpectQuery(`SELECT .+ FROM exploration_nodes n.*WHERE.*intent.*open.*ORDER BY.*priority`).
+ 		WithArgs(int64(1)).
+@@ -403,7 +416,7 @@ func TestMockFrontier_WithLimit(t *testing.T) {
+ 	now := time.Now()
+ 
+ 	rows := nodeRows().
+-		AddRow(int64(3), "intent", []byte(`{}`), 10, "open", "planner", "", "", "", "[]", now, now, nil)
++		AddRow(int64(3), int64(3), "intent", []byte(`{}`), 10, "open", "planner", "", "", "", "[]", now, now, nil)
+ 
+ 	mock.ExpectQuery(`SELECT .+ FROM exploration_nodes n`).
+ 		WithArgs(int64(1), 5).
+diff --git a/store/export.go b/store/export.go
+index c7110bc..95ca8bc 100644
+--- a/store/export.go
++++ b/store/export.go
+@@ -643,11 +643,15 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
+ 			}
+ 		}
+ 
++		seq, err := nextSeq(ctx, tx, explorationID, kind)
++		if err != nil {
++			return 0, 0, fmt.Errorf("alloc imported node seq: %w", err)
++		}
+ 		var newID int64
+ 		if err := tx.QueryRowContext(ctx,
+-			`INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+-			 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+-			explorationID, kind, string(payloadRaw), priority, state, origin,
++			`INSERT INTO exploration_nodes(exploration_id, kind, seq, payload, priority, state, origin)
++			 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
++			explorationID, kind, seq, string(payloadRaw), priority, state, origin,
+ 		).Scan(&newID); err != nil {
+ 			return 0, 0, fmt.Errorf("import node (old id %d): %w", oldID, err)
+ 		}
+diff --git a/store/export_db_test.go b/store/export_db_test.go
+index 8f269a6..1a8fb83 100644
+--- a/store/export_db_test.go
++++ b/store/export_db_test.go
+@@ -166,6 +166,7 @@ func TestImportEngagementData(t *testing.T) {
+ 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(50)))
+ 
+ 	// import node
++	expectSeqAlloc(mock, 100, 1)
+ 	mock.ExpectQuery("INSERT INTO exploration_nodes").
+ 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(200)))
+ 
+diff --git a/store/findings.go b/store/findings.go
+index da5a5e0..004550a 100644
+--- a/store/findings.go
++++ b/store/findings.go
+@@ -84,11 +84,15 @@ func (s *Store) AddFinding(ctx context.Context, f tools.FindingInput) (findingID
+ 		"severity":   f.Severity,
+ 		"summary":    f.Summary,
+ 	})
++	seq, err := nextSeq(ctx, tx, f.ExplorationID, KindFinding)
++	if err != nil {
++		return 0, 0, fmt.Errorf("alloc finding seq: %w", err)
++	}
+ 	if err = tx.QueryRowContext(ctx, `
+-		INSERT INTO exploration_nodes (exploration_id, kind, payload, priority, state, origin)
+-		VALUES ($1, $2, $3, 5, 'confirmed', 'worker')
++		INSERT INTO exploration_nodes (exploration_id, kind, seq, payload, priority, state, origin)
++		VALUES ($1, $2, $3, $4, 5, 'confirmed', 'worker')
+ 		RETURNING id`,
+-		f.ExplorationID, KindFinding, string(payload),
++		f.ExplorationID, KindFinding, seq, string(payload),
+ 	).Scan(&nodeID); err != nil {
+ 		return 0, 0, fmt.Errorf("add finding node: %w", err)
+ 	}
+diff --git a/store/findings_db_test.go b/store/findings_db_test.go
+index f45307d..262eb62 100644
+--- a/store/findings_db_test.go
++++ b/store/findings_db_test.go
+@@ -23,8 +23,9 @@ func TestAddFindingMock(t *testing.T) {
+ 	mock.ExpectQuery(`INSERT INTO findings`).
+ 		WithArgs(int64(1), "xss", "Reflected XSS", "high", "XSS in search", "evidence", "worker1", "[]", FindingStatusPending).
+ 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(42))
++	expectSeqAlloc(mock, 7, 1)
+ 	mock.ExpectQuery(`INSERT INTO exploration_nodes`).
+-		WithArgs(int64(7), KindFinding, sqlmock.AnyArg()).
++		WithArgs(int64(7), KindFinding, sqlmock.AnyArg(), sqlmock.AnyArg()).
+ 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(500))
+ 	mock.ExpectExec(`INSERT INTO exploration_edges`).
+ 		WithArgs(int64(7), int64(3), RelYields, int64(500)).
+@@ -65,8 +66,9 @@ func TestAddFindingWithAssetIDsMock(t *testing.T) {
+ 	mock.ExpectQuery(`INSERT INTO findings`).
+ 		WithArgs(int64(1), "sqli", "SQL Injection", "critical", "SQLi found", "", "", "[10,20]", FindingStatusPending).
+ 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(99))
++	expectSeqAlloc(mock, 7, 1)
+ 	mock.ExpectQuery(`INSERT INTO exploration_nodes`).
+-		WithArgs(int64(7), KindFinding, sqlmock.AnyArg()).
++		WithArgs(int64(7), KindFinding, sqlmock.AnyArg(), sqlmock.AnyArg()).
+ 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(501))
+ 	for _, asset := range []int64{10, 20} {
+ 		mock.ExpectExec(`INSERT INTO exploration_anchors`).
+diff --git a/store/migrations/0015_per_task_seq.sql b/store/migrations/0015_per_task_seq.sql
+new file mode 100644
+index 0000000..6d1e867
+--- /dev/null
++++ b/store/migrations/0015_per_task_seq.sql
+@@ -0,0 +1,18 @@
++-- Per-task (per-exploration) display sequence for exploration nodes.
++-- seq is a bounded, human-facing counter (#1, #2, ...) scoped to one
++-- exploration; the global BIGSERIAL id stays the canonical PK/FK.
++-- kinds that get a seq: intent, fact, finding, goal, hint. 'begin' and any
++-- other kind stay NULL. Backfilled by creation order within the exploration.
++ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS seq BIGINT;
++
++UPDATE exploration_nodes n
++SET seq = sub.rn
++FROM (
++    SELECT id, ROW_NUMBER() OVER (PARTITION BY exploration_id ORDER BY id) AS rn
++    FROM exploration_nodes
++    WHERE kind IN ('intent','fact','finding','goal','hint')
++) sub
++WHERE n.id = sub.id AND n.seq IS NULL;
++
++CREATE UNIQUE INDEX IF NOT EXISTS uq_expnodes_task_seq
++    ON exploration_nodes(exploration_id, seq) WHERE seq IS NOT NULL;
+diff --git a/store/schema.sql b/store/schema.sql
+index d3f84f3..40a791c 100644
+--- a/store/schema.sql
++++ b/store/schema.sql
+@@ -128,6 +128,7 @@ CREATE TRIGGER trg_exp_upd BEFORE UPDATE ON explorations
+ CREATE TABLE IF NOT EXISTS exploration_nodes (
+     id             BIGSERIAL PRIMARY KEY,
+     exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
++    seq            BIGINT,
+     kind           TEXT NOT NULL,
+     payload        JSONB NOT NULL DEFAULT '{}',
+     priority       INT  NOT NULL DEFAULT 0,
+@@ -149,6 +150,10 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
+         (kind='hint'    AND state IN ('active','consumed'))
+     )
+ );
++-- seq column (fresh installs get it from CREATE TABLE; existing rows via the ALTER above table in migrations/0015)
++ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS seq BIGINT;
++CREATE UNIQUE INDEX IF NOT EXISTS uq_expnodes_task_seq
++    ON exploration_nodes(exploration_id, seq) WHERE seq IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
+ CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
+     WHERE kind='intent' AND state='open';
+diff --git a/tools/deps.go b/tools/deps.go
+index 915d6ba..5ac1cf7 100644
+--- a/tools/deps.go
++++ b/tools/deps.go
+@@ -328,8 +328,10 @@ type Overview struct {
+ }
+ 
+ // Node is a vertex in the exploration graph (goal, hint, intent, fact, or finding).
++// Seq is the per-task (per-exploration) display number; ID stays the global PK.
+ type Node struct {
+ 	ID      int64          `json:"id"`
++	Seq     int64          `json:"seq,omitempty"`
+ 	Kind    string         `json:"kind"`
+ 	State   string         `json:"state"`
+ 	Payload map[string]any `json:"payload,omitempty"`
+@@ -442,15 +444,17 @@ type IntentInput struct {
+ 
+ type IntentRef struct {
+ 	ID       int64  `json:"id"`
++	Seq      int64  `json:"seq,omitempty"`
+ 	Summary  string `json:"summary"`
+ 	Priority int    `json:"priority"`
+ }
+ 
+ type SkippedIntent struct {
+-	Index      int    `json:"index"`
+-	Summary    string `json:"summary"`
+-	ExistingID int64  `json:"existing_id"`
+-	State      string `json:"existing_state"`
++	Index       int    `json:"index"`
++	Summary     string `json:"summary"`
++	ExistingID  int64  `json:"existing_id"`
++	ExistingSeq int64  `json:"existing_seq,omitempty"`
++	State       string `json:"existing_state"`
+ }
+ 
+ // IntentsResult reports what AddIntents did. IDs has one entry per input,
+diff --git a/web/src/components/graph/DetailDrawer.tsx b/web/src/components/graph/DetailDrawer.tsx
+index 101f802..7f6c5af 100644
+--- a/web/src/components/graph/DetailDrawer.tsx
++++ b/web/src/components/graph/DetailDrawer.tsx
+@@ -44,7 +44,7 @@ function nodeLabel(node: GraphNode): string {
+     const s = String(raw)
+     return s.length > 60 ? s.slice(0, 57) + '...' : s
+   }
+-  return `Node #${node.id}`
++  return `Node #${node.seq ?? node.id}`
+ }
+ 
+ function canReopen(node: GraphNode): boolean {
+@@ -62,8 +62,8 @@ function ReopenDialog({ node, open, onOpenChange }: { node: GraphNode; open: boo
+       const goals = res.reopened_goals ?? []
+       toast.success(
+         goals.length > 0
+-          ? `${node.kind === 'goal' ? 'Goal' : 'Intent'} #${node.id} reopened, along with goal ${goals.map((g) => `#${g}`).join(', ')}`
+-          : `${node.kind === 'goal' ? 'Goal' : 'Intent'} #${node.id} reopened`,
++          ? `${node.kind === 'goal' ? 'Goal' : 'Intent'} #${node.seq ?? node.id} reopened, along with goal ${goals.map((g) => `#${g}`).join(', ')}`
++          : `${node.kind === 'goal' ? 'Goal' : 'Intent'} #${node.seq ?? node.id} reopened`,
+       )
+       setReason('')
+       onOpenChange(false)
+@@ -83,7 +83,7 @@ function ReopenDialog({ node, open, onOpenChange }: { node: GraphNode; open: boo
+           }}
+         >
+           <DialogHeader>
+-            <DialogTitle>Reopen {node.kind} #{node.id}?</DialogTitle>
++            <DialogTitle>Reopen {node.kind} #{node.seq ?? node.id}?</DialogTitle>
+             <DialogDescription>
+               {node.kind === 'intent'
+                 ? 'The intent goes back to open so an agent redoes it. Its result moves into its history, and the facts and findings it yielded are kept but marked superseded. A goal only this intent proved reopens too.'
+@@ -150,7 +150,7 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
+       <div className="flex items-center gap-2 p-3 border-b border-border">
+         <span className={`w-2.5 h-2.5 rounded-full ${kindColors[node.kind] ?? 'bg-slate-400'}`} />
+         <span className="text-sm font-medium text-foreground capitalize">{node.kind}</span>
+-        <span className="text-xs text-muted-foreground">#{node.id}</span>
++        <span className="text-xs text-muted-foreground">#{node.seq ?? node.id}</span>
+         <StatusBadge
+           domain={node.kind === 'intent' ? 'intent' : node.kind === 'goal' ? 'goal' : 'node'}
+           value={node.state}
+diff --git a/web/src/components/graph/FactNode.tsx b/web/src/components/graph/FactNode.tsx
+index dbf59d2..07466cc 100644
+--- a/web/src/components/graph/FactNode.tsx
++++ b/web/src/components/graph/FactNode.tsx
+@@ -10,12 +10,12 @@ export const FactNode = memo(function FactNode({ data }: NodeProps & { data: Gra
+   const superseded = typeof data.payload.superseded_by_reopen === 'number'
+   return (
+     <div className={`group relative w-[180px] bg-card text-card-foreground rounded-lg shadow-md border-l-[3px] border-amber-500 overflow-hidden${superseded ? ' opacity-60' : ''}`}>
+-      <NodeTooltip lines={[`Fact #${data.id}`, truncate(text, 80), `State: ${data.state}`, ...(superseded ? [`Superseded by reopened intent #${data.payload.superseded_by_reopen}`] : [])]} />
++      <NodeTooltip lines={[`Fact #${data.seq ?? data.id}`, truncate(text, 80), `State: ${data.state}`, ...(superseded ? [`Superseded by reopened intent #${data.payload.superseded_by_reopen}`] : [])]} />
+       <Handle type="target" position={Position.Left} className="!bg-amber-500 !w-2 !h-2" />
+       <div className="p-2.5">
+         <div className="flex items-center gap-1.5 mb-1">
+           <FileText size={14} className="text-amber-500 shrink-0" />
+-          <span className="text-[10px] text-muted-foreground">#{data.id}</span>
++          <span className="text-[10px] text-muted-foreground">#{data.seq ?? data.id}</span>
+           {data.origin && (
+             <span className="ml-auto px-1.5 py-0.5 text-[10px] font-medium rounded bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 truncate max-w-[80px]">
+               {data.origin}
+diff --git a/web/src/components/graph/FindingNode.tsx b/web/src/components/graph/FindingNode.tsx
+index 032718b..59ad110 100644
+--- a/web/src/components/graph/FindingNode.tsx
++++ b/web/src/components/graph/FindingNode.tsx
+@@ -21,12 +21,12 @@ export const FindingNode = memo(function FindingNode({ data }: NodeProps & { dat
+   const superseded = typeof data.payload.superseded_by_reopen === 'number'
+   return (
+     <div className={`group relative w-[180px] bg-card text-card-foreground rounded-lg shadow-md border-l-[3px] border-rose-500 overflow-hidden${superseded ? ' opacity-60' : ''}`}>
+-      <NodeTooltip lines={[`Finding #${data.id}: ${truncate(name, 60)}`, truncate(summary, 80), `Severity: ${severity}`, ...(superseded ? [`Superseded by reopened intent #${data.payload.superseded_by_reopen}`] : [])]} />
++      <NodeTooltip lines={[`Finding #${data.seq ?? data.id}: ${truncate(name, 60)}`, truncate(summary, 80), `Severity: ${severity}`, ...(superseded ? [`Superseded by reopened intent #${data.payload.superseded_by_reopen}`] : [])]} />
+       <Handle type="target" position={Position.Left} className="!bg-rose-500 !w-2 !h-2" />
+       <div className="p-2.5">
+         <div className="flex items-center gap-1.5 mb-1">
+           <ShieldAlert size={14} className="text-rose-500 shrink-0" />
+-          <span className="text-[10px] text-muted-foreground">#{data.id}</span>
++          <span className="text-[10px] text-muted-foreground">#{data.seq ?? data.id}</span>
+           <span className={`ml-auto px-1.5 py-0.5 text-[10px] font-medium rounded ${colorClass}`}>
+             {severity}
+           </span>
+diff --git a/web/src/components/graph/GoalNode.tsx b/web/src/components/graph/GoalNode.tsx
+index 23072b3..a5ba77e 100644
+--- a/web/src/components/graph/GoalNode.tsx
++++ b/web/src/components/graph/GoalNode.tsx
+@@ -15,7 +15,7 @@ export const GoalNode = memo(function GoalNode({ data }: NodeProps & { data: Gra
+       <div className="p-2.5">
+         <div className="flex items-center gap-1.5 mb-1">
+           <Target size={14} className="text-emerald-500 shrink-0" />
+-          <span className="text-[10px] text-muted-foreground">#{data.id}</span>
++          <span className="text-[10px] text-muted-foreground">#{data.seq ?? data.id}</span>
+           <div className="ml-auto"><StatusBadge domain="goal" value={data.state} className="px-1.5 text-[10px]" /></div>
+         </div>
+         <p className="text-xs text-foreground leading-snug line-clamp-3">{text}</p>
+diff --git a/web/src/components/graph/HintNode.tsx b/web/src/components/graph/HintNode.tsx
+index 0576de6..d44cf5c 100644
+--- a/web/src/components/graph/HintNode.tsx
++++ b/web/src/components/graph/HintNode.tsx
+@@ -9,12 +9,12 @@ export const HintNode = memo(function HintNode({ data }: NodeProps & { data: Gra
+   const text = (data.payload.label ?? data.payload.text ?? data.payload.summary ?? '') as string
+   return (
+     <div className="group relative w-[180px] bg-card text-card-foreground rounded-lg shadow-md border-l-[3px] border-violet-500 overflow-hidden">
+-      <NodeTooltip lines={[`Hint #${data.id}`, truncate(text, 80)]} />
++      <NodeTooltip lines={[`Hint #${data.seq ?? data.id}`, truncate(text, 80)]} />
+       <Handle type="target" position={Position.Left} className="!bg-violet-500 !w-2 !h-2" />
+       <div className="p-2.5">
+         <div className="flex items-center gap-1.5 mb-1">
+           <Lightbulb size={14} className="text-violet-500 shrink-0" />
+-          <span className="text-[10px] text-muted-foreground">#{data.id}</span>
++          <span className="text-[10px] text-muted-foreground">#{data.seq ?? data.id}</span>
+         </div>
+         <p className="text-xs text-foreground leading-snug line-clamp-3">{text}</p>
+       </div>
+diff --git a/web/src/components/graph/IntentNode.tsx b/web/src/components/graph/IntentNode.tsx
+index ca5743c..0b24fe4 100644
+--- a/web/src/components/graph/IntentNode.tsx
++++ b/web/src/components/graph/IntentNode.tsx
+@@ -11,12 +11,12 @@ export const IntentNode = memo(function IntentNode({ data }: NodeProps & { data:
+   const isRunning = data.state === 'running'
+   return (
+     <div className={`group relative w-[180px] bg-card text-card-foreground rounded-lg shadow-md border-l-[3px] border-blue-500 overflow-hidden ${isRunning ? 'node-running' : ''}`}>
+-      <NodeTooltip lines={[`Intent #${data.id}`, truncate(text, 80), `State: ${data.state}`]} />
++      <NodeTooltip lines={[`Intent #${data.seq ?? data.id}`, truncate(text, 80), `State: ${data.state}`]} />
+       <Handle type="target" position={Position.Left} className="!bg-blue-500 !w-2 !h-2" />
+       <div className="p-2.5">
+         <div className="flex items-center gap-1.5 mb-1">
+           <Zap size={14} className="text-blue-500 shrink-0" />
+-          <span className="text-[10px] text-muted-foreground">#{data.id}</span>
++          <span className="text-[10px] text-muted-foreground">#{data.seq ?? data.id}</span>
+           <div className="ml-auto"><StatusBadge domain="intent" value={data.state} className={`px-1.5 text-[10px] ${isRunning ? 'animate-pulse' : ''}`} /></div>
+         </div>
+         <p className="text-xs text-foreground leading-snug line-clamp-3">{text}</p>
+diff --git a/web/src/lib/types.ts b/web/src/lib/types.ts
+index 47992a0..98e4072 100644
+--- a/web/src/lib/types.ts
++++ b/web/src/lib/types.ts
+@@ -91,6 +91,8 @@ export interface EngagementGoal {
+ 
+ export interface GraphNode {
+   id: number
++  // Per-task display number (bounded 1..N per task); id stays the global PK.
++  seq?: number
+   kind: 'goal' | 'hint' | 'intent' | 'fact' | 'finding'
+   state: string
+   payload: Record<string, unknown>
+-- 
+2.56.1
+

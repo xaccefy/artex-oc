@@ -87,6 +87,18 @@ tools with a `detail` selector return a 32 KiB summary unless you pass
 `gsc` (SAST Docker MCP; scans paths under `/repo` = your home, read-only),
 `scopesentry` (asset/scan platform MCP).
 
+## 4a. Per-task node numbers (local ARTEX-CC patch)
+
+Global node ids are BIGSERIAL PKs, so intents in task #2 started at id 114+.
+The local `~/artex-cc` checkout carries commit `7a72fca`: every
+intent/fact/finding/goal/hint gets a per-task `seq` (1..N, allocated under a
+per-task advisory lock, migration `0015_per_task_seq.sql` backfills existing
+rows). The web UI badges and `graph_overview`/MCP payloads show `#seq`; the
+global `id` remains the PK/FK for all tool calls. Reproducible patch:
+`setup/per-task-seq.patch` — apply with
+`git -C ~/artex-cc am setup/per-task-seq.patch` on a fresh clone, rebuild,
+restart. Full test suite passes against Postgres.
+
 ## 4b. Blackbox web playbook library (vendored)
 
 81 English scenario skills (SQLi, XSS, SSRF, SSTI, CMDI, XXE, traversal/LFI,
