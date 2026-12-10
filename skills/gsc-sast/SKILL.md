@@ -5,7 +5,7 @@ description: When target source code, Git repos, dependency manifests, or build 
 
 # GSC SAST — Static Code Scanning
 
-> OpenCode stack: GSC MCP is configured as server `gsc` (Docker image `ghcr.io/poliakarmai/gsc-scanner:v1`, stdio). Scans read host paths mounted at `/repo` (= `/home/xaccefy`, read-only) — pass repo paths under `/repo/...`.
+> OpenCode stack: GSC MCP is configured as server `gsc` (Docker image `ghcr.io/poliakarmai/gsc-scanner:v1`, stdio). Scans read host paths mounted at `/repo` (= your home directory, read-only) — pass repo paths under `/repo/...`.
 
 For users with a **deployed GSC instance**. Connect GSC via MCP so ARTEX agents
 can run static security scans on **code assets** discovered during penetration testing,
