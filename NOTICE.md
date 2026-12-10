@@ -8,6 +8,10 @@
   notes mapping upstream-platform tools/paths onto the OpenCode stack);
   wording otherwise upstream.
 - `skills/artex-oc/` and `agents/artex-oc.md` are original to this repo.
+- The 81 web-lane skills under `skills/` prefixed hack-/hunt-/pt-/web- (and
+  django-/java-/js- framework manuals) are extracted from **Kur1sulab/blackbox**
+  (https://github.com/Kur1sulab/blackbox), which carries no root license;
+  included at operator direction, English-translated with payload bytes preserved.
 - External services referenced (not vendored): ARTEX-CC, rea-agents (npm),
   GSC scanner image `ghcr.io/poliakarmai/gsc-scanner:v1`, ScopeSentry
   (`Autumn-27/ScopeSentry`), Playwright, bbot. Their licenses apply to

@@ -1,6 +1,7 @@
 # blackbox web-lane skill selection (web blackbox / bug bounty)
 # Source: https://github.com/Kur1sulab/blackbox @ 2b5cb9c
-# Upstream has NO root license: use locally, do not redistribute.
+# Upstream has no root license; vendored copy lives in skills/ (see NOTICE.md).
+# This list is the provenance/selection record for that vendored subset.
 # Excluded on purpose: two deprecated dirs (api-security-testing,
 # web-app-security) and non-web lanes (AD, cloud, mobile, EDR, binary,
 # Cobalt Strike, blockchain, hardware/network appliances).

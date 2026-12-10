@@ -87,24 +87,21 @@ tools with a `detail` selector return a 32 KiB summary unless you pass
 `gsc` (SAST Docker MCP; scans paths under `/repo` = your home, read-only),
 `scopesentry` (asset/scan platform MCP).
 
-## 4b. Blackbox web playbook library (optional, local-only)
+## 4b. Blackbox web playbook library (vendored)
 
 81 English scenario skills (SQLi, XSS, SSRF, SSTI, CMDI, XXE, traversal/LFI,
 IDOR/BOLA, JWT/OAuth/SAML, business logic, race, smuggling, cache deception,
 WAF bypass, ghost-bits, recon + `hunt-*` methodology/reporting, plus Java and
-Django framework manuals) come from **Kur1sulab/blackbox**. Upstream carries
-**no root license**, so this repo does not vendor the content:
+Django framework manuals) from **Kur1sulab/blackbox** are vendored under
+`skills/` alongside the ARTEX skills and install with the normal
+`cp -r skills/* ~/.config/opencode/skills/`. This machine's copy is translated
+to English (quoted target data and ghost-bits/fullwidth payload bytes preserved
+verbatim). Upstream carries no root license; included at operator direction.
+To re-sync from upstream instead of using the vendored copy:
 
 ```sh
 ./setup/install-blackbox.sh        # clones upstream @ 2b5cb9c, copies the list
 ```
-
-The curated selection is `setup/blackbox-web-skills.txt` (web lane only; two
-deprecated upstream dirs and the AD/cloud/mobile/EDR/binary lanes are omitted).
-Upstream prose is Chinese; this machine's copy is translated to English
-(quoted target data and ghost-bits/fullwidth payload bytes preserved verbatim)
-and archived at `~/.local/share/blackbox-oc/`. If you re-clone upstream, expect
-Chinese prose again; claim the archive from that host if you need it.
 
 ## 5. Verify
 

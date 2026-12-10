@@ -35,7 +35,9 @@ into your OpenCode config.
   `LICENSE`/`NOTICE.md`), OpenCode-adapted: `api-recon`, `api-security`,
   `bbot-recon`, `codeaudit`, `edr-bypass-re`, `finding-evidence`, `ghidra`,
   `gsc-sast`, `nuclei-scan`, `patch-diff`, `playwright-cli`, `rea`,
-  `scopesentry`, `third-party-code-review`
+  `scopesentry`, `third-party-code-review`; plus the 81-skill blackbox web
+  playbook library vendored alongside (Kur1sulab/blackbox, English,
+  `hack-*`/`hunt-*`/`pt-*`/`web-*` + framework manuals — see NOTICE.md)
 - `mcp/rea-mcp.sh` — rea MCP launcher wrapper
 - `mcp/opencode.servers.example.json` — OpenCode MCP server definitions
   (browse, artex, huntproxy, rea, gsc, scopesentry) with secrets as

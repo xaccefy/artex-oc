@@ -1,9 +1,8 @@
 #!/bin/sh
 # Install the blackbox web-lane playbook skills into OpenCode.
 #
-# Upstream (Kur1sulab/blackbox) has NO root license, so this repo does not
-# vendor the content; the script clones it locally and copies the curated
-# web-lane subset listed in blackbox-web-skills.txt.
+# The translated web-lane subset is vendored under skills/; this script
+# re-syncs the original upstream text (pinned commit) for comparison/refresh.
 #
 # NOTE: upstream prose is Chinese. This machine additionally has an English
 # translation archived at ~/.local/share/blackbox-oc/ (see SETUP.md); a fresh
@@ -33,4 +32,4 @@ while IFS= read -r name; do
   cp -r "$src" "$DEST/$name"; n=$((n+1))
 done < "$LIST"
 echo "installed $n blackbox skills into $DEST"
-echo "WARNING: upstream has no license — local use only, do not redistribute."
+echo "NOTE: upstream has no root license; see NOTICE.md."
