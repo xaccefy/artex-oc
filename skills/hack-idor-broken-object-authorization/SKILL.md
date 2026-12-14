@@ -1,5 +1,5 @@
 ---
-name: idor-broken-object-authorization
+name: hack-idor-broken-object-authorization
 description: >-
   IDOR and broken object authorization testing playbook. Use when requests expose object identifiers, tenant boundaries, writable fields, or missing object-level authorization checks.
 ---

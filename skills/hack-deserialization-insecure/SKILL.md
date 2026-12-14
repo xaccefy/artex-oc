@@ -1,5 +1,5 @@
 ---
-name: deserialization-insecure
+name: hack-deserialization-insecure
 description: >-
   Insecure deserialization playbook. Use when Java, PHP, or Python applications deserialize untrusted data via ObjectInputStream, unserialize, pickle, or similar mechanisms that may lead to RCE, file access, or privilege escalation.
 ---

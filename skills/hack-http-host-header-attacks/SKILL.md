@@ -1,5 +1,5 @@
 ---
-name: http-host-header-attacks
+name: hack-http-host-header-attacks
 description: >-
   HTTP Host header injection and routing abuse playbook. Use when the application
   trusts the Host header for generating URLs, routing requests, or access control

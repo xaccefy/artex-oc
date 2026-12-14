@@ -1,5 +1,5 @@
 ---
-name: http-parameter-pollution
+name: hack-http-parameter-pollution
 description: >-
   HTTP Parameter Pollution (HPP): duplicate query/body keys parsed differently by servers, proxies, WAFs, and app frameworks. Use when filters and application layers disagree on which value wins, enabling bypass, SSRF second URL, logic abuse, or CSRF token confusion.
 ---

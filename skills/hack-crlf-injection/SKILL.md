@@ -1,5 +1,5 @@
 ---
-name: crlf-injection
+name: hack-crlf-injection
 description: >-
   CRLF injection playbook. Use when user input reaches HTTP response headers, Location redirects, Set-Cookie values, or log files where carriage-return/line-feed characters can split or inject content.
 ---

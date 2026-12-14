@@ -1,5 +1,5 @@
 ---
-name: file-access-vuln
+name: hack-file-access-vuln
 description: >-
   Entry P1 category router for file access and upload workflows. Use when
   testing download endpoints, file paths, local file inclusion, upload flows,
@@ -30,4 +30,4 @@ This is the routing entry point for filesystem paths, download endpoints, upload
 ## Related Categories
 
 - [injection-checking](../hack-injection-checking/SKILL.md)
-- [business-logic-vuln](../hack-business-logic-vuln/SKILL.md)
+- [hack-business-logic-vulnerabilities](../hack-business-logic-vulnerabilities/SKILL.md)

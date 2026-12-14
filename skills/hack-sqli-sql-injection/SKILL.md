@@ -1,5 +1,5 @@
 ---
-name: sqli-sql-injection
+name: hack-sqli-sql-injection
 description: >-
   SQL injection playbook. Use when input reaches SQL queries, authentication logic, sorting, filtering, reporting, or DB-specific blind and out-of-band execution paths.
 ---

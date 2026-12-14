@@ -1,5 +1,5 @@
 ---
-name: oauth-oidc-misconfiguration
+name: hack-oauth-oidc-misconfiguration
 description: >-
   OAuth and OIDC misconfiguration testing playbook. Use when reviewing redirect URI handling, state and nonce validation, PKCE, token audience, callback binding, and identity-provider trust flaws.
 ---

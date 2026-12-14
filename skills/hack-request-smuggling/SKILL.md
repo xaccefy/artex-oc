@@ -1,5 +1,5 @@
 ---
-name: request-smuggling
+name: hack-request-smuggling
 description: >-
   HTTP request smuggling and desynchronization testing. Use when front proxies,
   CDNs, or load balancers disagree with the origin on message framing

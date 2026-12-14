@@ -1,5 +1,5 @@
 ---
-name: api-sec
+name: hack-api-sec
 description: >-
   Entry P1 category router for API security. Use when choosing between API
   recon, authorization, token abuse, and hidden-parameter workflows before any
@@ -45,5 +45,5 @@ Use this skill first to decide whether the API issue is mostly recon/docs, objec
 ## Related Categories
 
 - [auth-sec](../hack-auth-sec/SKILL.md)
-- [business-logic-vuln](../hack-business-logic-vuln/SKILL.md)
+- [hack-business-logic-vulnerabilities](../hack-business-logic-vulnerabilities/SKILL.md)
 - [recon-for-sec](../hack-recon-for-sec/SKILL.md)

@@ -1,5 +1,5 @@
 ---
-name: auth-sec
+name: hack-auth-sec
 description: >-
   Entry P1 category router for authentication and authorization. Use when
   testing login flows, sessions, object authorization, JWT, OAuth, CORS, CSRF,

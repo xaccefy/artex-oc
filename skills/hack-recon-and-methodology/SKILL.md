@@ -1,5 +1,5 @@
 ---
-name: recon-and-methodology
+name: hack-recon-and-methodology
 description: >-
   Reconnaissance and methodology playbook. Use when mapping assets, discovering endpoints, fingerprinting technology, and building a structured testing plan for a new target.
 ---

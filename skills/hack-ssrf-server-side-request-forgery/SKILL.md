@@ -1,5 +1,5 @@
 ---
-name: ssrf-server-side-request-forgery
+name: hack-ssrf-server-side-request-forgery
 description: >-
   SSRF playbook. Use when the server fetches URLs, resolves hostnames, imports remote content, or can be driven toward internal networks, cloud metadata, or secondary protocols.
 ---

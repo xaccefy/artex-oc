@@ -1,5 +1,5 @@
 ---
-name: cors-cross-origin-misconfiguration
+name: hack-cors-cross-origin-misconfiguration
 description: >-
   CORS misconfiguration testing playbook. Use when analyzing cross-origin trust, credentialed browser reads, origin reflection, preflight policy bugs, and browser-based access to authenticated APIs.
 ---

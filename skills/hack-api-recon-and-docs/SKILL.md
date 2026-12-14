@@ -1,5 +1,5 @@
 ---
-name: api-recon-and-docs
+name: hack-api-recon-and-docs
 description: >-
   API reconnaissance and documentation review playbook. Use when discovering endpoints, schemas, versions, OpenAPI specs, hidden docs, and surface area for API testing.
 ---

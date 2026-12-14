@@ -1,5 +1,5 @@
 ---
-name: dangling-markup-injection
+name: hack-dangling-markup-injection
 description: >-
   Dangling markup injection playbook. Use when HTML injection is possible but
   JavaScript execution is blocked (CSP, sanitizer strips event handlers, WAF

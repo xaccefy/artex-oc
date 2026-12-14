@@ -1,5 +1,5 @@
 ---
-name: recon-for-sec
+name: hack-recon-for-sec
 description: >-
   Entry P1 category router for reconnaissance and methodology. Use when mapping
   scope, discovering assets, fingerprinting technology, building endpoint
@@ -26,4 +26,4 @@ This is the starting router for new targets and unknown attack surfaces.
 
 1. First confirm in-scope assets and target type
 2. Then perform asset discovery, port/service identification, technology fingerprinting, and endpoint collection
-3. Route based on collected findings to [api-sec](../hack-api-sec/SKILL.md), [auth-sec](../hack-auth-sec/SKILL.md), [injection-checking](../hack-injection-checking/SKILL.md), or [business-logic-vuln](../hack-business-logic-vuln/SKILL.md)
+3. Route based on collected findings to [api-sec](../hack-api-sec/SKILL.md), [auth-sec](../hack-auth-sec/SKILL.md), [injection-checking](../hack-injection-checking/SKILL.md), or [hack-business-logic-vulnerabilities](../hack-business-logic-vulnerabilities/SKILL.md)

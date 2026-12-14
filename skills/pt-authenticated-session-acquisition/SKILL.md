@@ -1,5 +1,5 @@
 ---
-name: authenticated-session-acquisition
+name: pt-authenticated-session-acquisition
 description: Acquire an authenticated session THROUGH MFA/OTP on an in-scope target and emit a reusable session artifact (Playwright storageState + Bearer) so exec…
 ---
 

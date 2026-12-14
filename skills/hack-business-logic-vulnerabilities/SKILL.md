@@ -1,5 +1,5 @@
 ---
-name: business-logic-vulnerabilities
+name: hack-business-logic-vulnerabilities
 description: >-
   Business logic vulnerability playbook. Use when reasoning about workflows, race conditions, price manipulation, coupon abuse, state machines, and multi-step authorization gaps.
 ---

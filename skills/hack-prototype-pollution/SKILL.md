@@ -1,5 +1,5 @@
 ---
-name: prototype-pollution
+name: hack-prototype-pollution
 description: >-
   Prototype pollution testing for JavaScript stacks. Use when user input is
   merged into objects (query parsers, JSON bodies, deep assign), when

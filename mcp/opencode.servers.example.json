@@ -63,15 +63,6 @@
           "GSC_ALLOWED_ROOTS": "/repo"
         },
         "protocol": "legacy"
-      },
-      "scopesentry": {
-        "type": "remote",
-        "url": "http://127.0.0.1:8082/mcp",
-        "oauth": false,
-        "headers": {
-          "X-API-Key": "{env:SCOPESENTRY_API_KEY}"
-        },
-        "protocol": "legacy"
       }
     }
   }

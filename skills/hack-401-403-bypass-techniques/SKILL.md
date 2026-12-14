@@ -1,5 +1,5 @@
 ---
-name: 401-403-bypass-techniques
+name: hack-401-403-bypass-techniques
 description: >-
   401/403 bypass playbook. Use when encountering access-denied responses on admin panels, API endpoints, or restricted paths. Covers path manipulation, HTTP method tampering, header injection, protocol downgrade, and automated bypass tools.
 ---

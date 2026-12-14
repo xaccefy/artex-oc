@@ -1,5 +1,5 @@
 ---
-name: subdomain-takeover
+name: hack-subdomain-takeover
 description: >-
   Subdomain takeover detection and exploitation playbook. Use when targets have
   dangling CNAME/NS/MX records pointing to deprovisioned cloud resources, expired

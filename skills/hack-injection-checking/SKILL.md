@@ -1,5 +1,5 @@
 ---
-name: injection-checking
+name: hack-injection-checking
 description: >-
   Entry P1 category router for injection testing. Use when routing between XSS,
   SQLi, SSRF, XXE, SSTI, command injection, and NoSQL injection workflows based

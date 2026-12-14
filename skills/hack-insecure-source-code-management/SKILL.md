@@ -1,5 +1,5 @@
 ---
-name: insecure-source-code-management
+name: hack-insecure-source-code-management
 description: >-
   Source control and artifact exposure (.git, .svn, .hg, backups, .env). Use when recon finds VCS paths, 403 on hidden dirs, or backup/config leaks during authorized testing.
 ---
